@@ -15,6 +15,9 @@
   <a href="https://github.com/Authula/authula/blob/main/LICENSE" target="_parent">
     <img src="https://img.shields.io/github/license/Authula/authula.svg" alt="License" />
   </a>
+  <a href="https://github.com/avelino/awesome-go" target="_parent">
+    <img src="https://awesome.re/mentioned-badge.svg" alt="Awesome Go" />
+  </a>
 </div>
 
 <div align="center">
