@@ -67,5 +67,5 @@ RUN mkdir -p ~/.ssh
 RUN touch ~/.ssh/config
 RUN echo "Host github.com" >> ~/.ssh/config \
     && echo "    IdentityFile ~/.ssh/id_ed25519" >> ~/.ssh/config
-RUN touch ~/.ssh/id_ed25519
+RUN touch ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
 # --------------------------------------
