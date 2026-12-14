@@ -1,54 +1,60 @@
 package todos_test
 
+// Integration tests wire the real layers together (router → middleware →
+// handler → use case → service → repository → test DB) and verify the
+// interaction end-to-end. Keep them fewer than unit tests and focused on
+// critical workflows. Assertions live in the test body — never in
+// checkResponse-style callbacks hidden inside the table.
+
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// Integration test demonstrates testing a route end-to-end with fixtures.
-// Use this pattern to test the full plugin initialization, service registration, and HTTP handling.
-
-// Fixture helpers for integration testing (in real code, these would bootstrap the plugin).
-// This demonstrates end-to-end testing with all dependencies wired together.
+// todosFixture wires the real stack for integration tests. A real fixture
+// would bootstrap the application against a test database, register routes,
+// and expose a router plus seeding/auth helpers. Each test gets a fresh
+// fixture via newTodosFixture(t) (with t.Helper() and t.Cleanup teardown).
 type todosFixture struct {
-	// Would contain: database, plugin, router, etc.
+	// Would contain: database, router, etc.
 }
 
 func newTodosFixture(t *testing.T) *todosFixture {
-	// In real tests, this would:
-	// 1. Create in-memory database
-	// 2. Initialize repositories
-	// 3. Create services
-	// 4. Create handlers with those services
-	// 5. Register routes
-	// 6. Return fixture with router for testing
+	t.Helper()
+
+	// A real fixture would:
+	// 1. Create the test database and its schema
+	// 2. Initialize repositories, services, handlers
+	// 3. Register routes on a router
+	// 4. Register cleanup to close the DB / tear down the stack
 	return &todosFixture{}
 }
 
 func (f *todosFixture) SeedUser(id, email string)    { /* insert user in DB */ }
 func (f *todosFixture) AuthenticateAs(userID string) { /* set auth context */ }
-func (f *todosFixture) JSONRequest(method, path string, body any) *http.Response {
+func (f *todosFixture) JSONRequest(method, path string, body any) *httptest.ResponseRecorder {
 	// In real code:
-	// - Encode body as JSON
-	// - Create HTTP request
-	// - Send through router
-	// - Return response
-	return nil
+	// - Encode body as JSON, create the request, attach auth
+	// - Serve it through the real router
+	// - Return the recorder
+	return httptest.NewRecorder()
 }
 func (f *todosFixture) CreateTodo(title string) string { return "" }
 
 func TestCreateTodo(t *testing.T) {
-	tests := []struct {
+	testCases := []struct {
 		name            string
 		seedUserID      string
 		seedEmail       string
 		authenticatedAs string
 		payload         map[string]any
 		wantStatus      int
-		checkResponse   func(t *testing.T, w *http.Response)
+		wantTitle       string
 	}{
 		{
 			name:            "authenticated - creates todo successfully",
@@ -57,12 +63,7 @@ func TestCreateTodo(t *testing.T) {
 			authenticatedAs: "alice",
 			payload:         map[string]any{"title": "Learn testing"},
 			wantStatus:      http.StatusCreated,
-			checkResponse: func(t *testing.T, w *http.Response) {
-				var response map[string]any
-				err := json.Unmarshal(w.Body.Bytes(), &response)
-				assert.NoError(t, err)
-				assert.NotEmpty(t, response["id"])
-			},
+			wantTitle:       "Learn testing",
 		},
 		{
 			name:       "unauthenticated - returns 401",
@@ -79,27 +80,35 @@ func TestCreateTodo(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newTodosFixture(t)
-			if tt.seedUserID != "" {
-				f.SeedUser(tt.seedUserID, tt.seedEmail)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// GIVEN
+			fixture := newTodosFixture(t)
+			if tc.seedUserID != "" {
+				fixture.SeedUser(tc.seedUserID, tc.seedEmail)
 			}
-			if tt.authenticatedAs != "" {
-				f.AuthenticateAs(tt.authenticatedAs)
+			if tc.authenticatedAs != "" {
+				fixture.AuthenticateAs(tc.authenticatedAs)
 			}
 
-			w := f.JSONRequest(http.MethodPost, "/todos", tt.payload)
-			assert.Equal(t, tt.wantStatus, w.Code)
-			if tt.checkResponse != nil {
-				tt.checkResponse(t, w)
+			// WHEN
+			w := fixture.JSONRequest(http.MethodPost, "/todos", tc.payload)
+
+			// THEN
+			require.Equal(t, tc.wantStatus, w.Code)
+
+			if tc.wantTitle != "" {
+				var response map[string]any
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+				assert.NotEmpty(t, response["id"])
+				assert.Equal(t, tc.wantTitle, response["title"])
 			}
 		})
 	}
 }
 
 func TestGetTodo(t *testing.T) {
-	tests := []struct {
+	testCases := []struct {
 		name            string
 		seedUserID      string
 		seedEmail       string
@@ -107,7 +116,7 @@ func TestGetTodo(t *testing.T) {
 		createTodo      string
 		path            string
 		wantStatus      int
-		checkResponse   func(t *testing.T, w *http.Response)
+		wantTitle       string
 	}{
 		{
 			name:            "authenticated - returns todo",
@@ -115,14 +124,8 @@ func TestGetTodo(t *testing.T) {
 			seedEmail:       "alice@example.com",
 			authenticatedAs: "alice",
 			createTodo:      "Read documentation",
-			path:            "/todos/{todoID}",
 			wantStatus:      http.StatusOK,
-			checkResponse: func(t *testing.T, w *http.Response) {
-				var response map[string]any
-				err := json.Unmarshal(w.Body.Bytes(), &response)
-				assert.NoError(t, err)
-				assert.Equal(t, "Read documentation", response["title"])
-			},
+			wantTitle:       "Read documentation",
 		},
 		{
 			name:       "unauthenticated - returns 401",
@@ -139,33 +142,39 @@ func TestGetTodo(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newTodosFixture(t)
-			if tt.seedUserID != "" {
-				f.SeedUser(tt.seedUserID, tt.seedEmail)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// GIVEN
+			fixture := newTodosFixture(t)
+			if tc.seedUserID != "" {
+				fixture.SeedUser(tc.seedUserID, tc.seedEmail)
 			}
-			if tt.authenticatedAs != "" {
-				f.AuthenticateAs(tt.authenticatedAs)
-			}
-
-			path := tt.path
-			if tt.createTodo != "" {
-				todoID := f.CreateTodo(tt.createTodo)
-				path = "/todos/" + todoID
+			if tc.authenticatedAs != "" {
+				fixture.AuthenticateAs(tc.authenticatedAs)
 			}
 
-			w := f.JSONRequest(http.MethodGet, path, nil)
-			assert.Equal(t, tt.wantStatus, w.Code)
-			if tt.checkResponse != nil {
-				tt.checkResponse(t, w)
+			path := tc.path
+			if tc.createTodo != "" {
+				path = "/todos/" + fixture.CreateTodo(tc.createTodo)
+			}
+
+			// WHEN
+			w := fixture.JSONRequest(http.MethodGet, path, nil)
+
+			// THEN
+			require.Equal(t, tc.wantStatus, w.Code)
+
+			if tc.wantTitle != "" {
+				var response map[string]any
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+				assert.Equal(t, tc.wantTitle, response["title"])
 			}
 		})
 	}
 }
 
 func TestMarkComplete(t *testing.T) {
-	tests := []struct {
+	testCases := []struct {
 		name            string
 		seedUsers       []struct{ id, email string }
 		authenticatedAs string
@@ -179,7 +188,6 @@ func TestMarkComplete(t *testing.T) {
 			seedUsers:       []struct{ id, email string }{{id: "bob", email: "bob@example.com"}},
 			authenticatedAs: "bob",
 			createTodo:      "Fix bug",
-			path:            "/todos/{todoID}/complete",
 			wantStatus:      http.StatusOK,
 		},
 		{
@@ -200,32 +208,34 @@ func TestMarkComplete(t *testing.T) {
 			authenticatedAs: "alice",
 			createTodo:      "Alice's task",
 			requestAs:       "bob",
-			path:            "/todos/{todoID}/complete",
 			wantStatus:      http.StatusForbidden,
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newTodosFixture(t)
-			for _, user := range tt.seedUsers {
-				f.SeedUser(user.id, user.email)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// GIVEN
+			fixture := newTodosFixture(t)
+			for _, user := range tc.seedUsers {
+				fixture.SeedUser(user.id, user.email)
 			}
-			if tt.authenticatedAs != "" {
-				f.AuthenticateAs(tt.authenticatedAs)
-			}
-
-			path := tt.path
-			if tt.createTodo != "" {
-				todoID := f.CreateTodo(tt.createTodo)
-				path = "/todos/" + todoID + "/complete"
-			}
-			if tt.requestAs != "" {
-				f.AuthenticateAs(tt.requestAs)
+			if tc.authenticatedAs != "" {
+				fixture.AuthenticateAs(tc.authenticatedAs)
 			}
 
-			w := f.JSONRequest(http.MethodPut, path, nil)
-			assert.Equal(t, tt.wantStatus, w.Code)
+			path := tc.path
+			if tc.createTodo != "" {
+				path = "/todos/" + fixture.CreateTodo(tc.createTodo) + "/complete"
+			}
+			if tc.requestAs != "" {
+				fixture.AuthenticateAs(tc.requestAs)
+			}
+
+			// WHEN
+			w := fixture.JSONRequest(http.MethodPut, path, nil)
+
+			// THEN
+			assert.Equal(t, tc.wantStatus, w.Code)
 		})
 	}
 }

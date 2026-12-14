@@ -1,13 +1,41 @@
-// Note: These mocks would live in your test package alongside the tests.
-// This file shows interfaces and mock implementations for the Todos domain.
+// These mocks and helpers illustrate the Todos domain. Mocks reused across
+// packages belong in a shared tests/ folder (e.g. tests/mock_todo.go);
+// only package-local helpers stay in the package's own _test.go files.
 
 package todos_test
 
 import (
 	"context"
+	"errors"
+
+	"uuid"
 
 	"github.com/stretchr/testify/mock"
 )
+
+// Sentinel errors: table-driven tests assert these with require.ErrorIs
+// via a wantErr error field, never a wantErr bool.
+var (
+	ErrEmptyTitle   = errors.New("empty title")
+	ErrTodoNotFound = errors.New("todo not found")
+)
+
+// newTestTodo is a domain factory (Level 2): a valid default Todo, fresh
+// on every call. Use it only because the same default recurs; for one-off
+// data, write the struct literal directly:
+//
+//	&Todo{ID: "todo-1", Title: "Buy milk"}
+//
+// Vary the default by assigning fields after construction:
+//
+//	todo := newTestTodo()
+//	todo.Title = "Buy milk"
+func newTestTodo() *Todo {
+	return &Todo{
+		ID:    uuid.NewString(),
+		Title: "Write tests",
+	}
+}
 
 // MockTodoService demonstrates mocking a service interface in tests.
 // Use testify/mock to set up expectations and verify calls without real database access.

@@ -1,43 +1,53 @@
 package todos_test
 
+// Repository tests use a REAL database — never mock the repository under test.
+// This example is a standalone in-memory SQLite illustration of the CRUD
+// shape. In real use, repository tests run against a real database (the
+// same engine the code runs against) started and seeded by shared tests/
+// helpers, with a fresh database per test.
+
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/uptake/go-bun"
-	"github.com/uptake/go-bun/driver/sqliteshim"
+	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/sqliteshim"
 )
 
 // ================== TEST FIXTURE ==================
 
-// setupTestDB creates an in-memory SQLite database with Bun ORM.
+// setupTestDB creates an isolated in-memory SQLite database with Bun ORM.
+// Each test gets its own database (named after the test) so parallel tests
+// cannot collide; the database is closed via t.Cleanup.
 func setupTestDB(t *testing.T) bun.IDB {
-	// Open in-memory SQLite
-	sqldb, err := sql.Open(sqliteshim.ShimName, "file::memory:?cache=shared")
-	assert.NoError(t, err)
+	t.Helper()
 
-	// Create Bun database instance
+	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
+	sqldb, err := sql.Open(sqliteshim.ShimName, fmt.Sprintf("file:%s?mode=memory&cache=shared", name))
+	require.NoError(t, err)
+
 	db := bun.NewDB(sqldb)
 
 	t.Cleanup(func() {
 		db.Close()
 	})
 
-	// Register models for schema creation
-	db.RegisterModel((*Todo)(nil))
+	db.RegisterModel((*repositoryTodo)(nil))
 
-	// Create todos table using Bun schema
-	ctx := context.Background()
-	_, err = db.NewCreateTable().Model((*Todo)(nil)).Exec(ctx)
-	assert.NoError(t, err)
+	_, err = db.NewCreateTable().Model((*repositoryTodo)(nil)).Exec(context.Background())
+	require.NoError(t, err)
 
 	return db
 }
 
-// Todo represents the table structure (Bun model).
-type Todo struct {
+// repositoryTodo is the Bun model for this example (named distinctly from
+// the handler example's Todo so the snippets stay self-contained).
+type repositoryTodo struct {
 	ID        string `bun:"id,pk"`
 	Title     string `bun:"title"`
 	Completed bool   `bun:"completed"`
@@ -54,7 +64,7 @@ func NewTodoRepository(db bun.IDB) *TodoRepository {
 
 func (r *TodoRepository) Create(ctx context.Context, title string) (string, error) {
 	id := "todo-" + randomID()
-	todo := &Todo{
+	todo := &repositoryTodo{
 		ID:        id,
 		Title:     title,
 		Completed: false,
@@ -68,7 +78,7 @@ func (r *TodoRepository) Create(ctx context.Context, title string) (string, erro
 }
 
 func (r *TodoRepository) GetByID(ctx context.Context, id string) (title string, completed bool, err error) {
-	todo := new(Todo)
+	todo := new(repositoryTodo)
 	err = r.db.NewSelect().Model(todo).Where("id = ?", id).Scan(ctx)
 	if err != nil {
 		return "", false, err
@@ -77,12 +87,12 @@ func (r *TodoRepository) GetByID(ctx context.Context, id string) (title string, 
 }
 
 func (r *TodoRepository) MarkComplete(ctx context.Context, id string) error {
-	_, err := r.db.NewUpdate().Model((*Todo)(nil)).Set("completed = ?", true).Where("id = ?", id).Exec(ctx)
+	_, err := r.db.NewUpdate().Model((*repositoryTodo)(nil)).Set("completed = ?", true).Where("id = ?", id).Exec(ctx)
 	return err
 }
 
 func randomID() string {
-	// In real code, use UUID library
+	// In real code, use the UUID library.
 	return "abc123"
 }
 
@@ -91,7 +101,7 @@ func randomID() string {
 func TestTodoRepository_Create(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
+	testCases := []struct {
 		name          string
 		title         string
 		wantTitle     string
@@ -105,23 +115,25 @@ func TestTodoRepository_Create(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			db := setupTestDB(t)
-			repo := NewTodoRepository(db)
+			// GIVEN
+			repo := NewTodoRepository(setupTestDB(t))
 			ctx := context.Background()
 
-			todoID, err := repo.Create(ctx, tt.title)
+			// WHEN
+			todoID, err := repo.Create(ctx, tc.title)
 
-			assert.NoError(t, err)
-			assert.NotEmpty(t, todoID)
+			// THEN
+			require.NoError(t, err)
+			require.NotEmpty(t, todoID)
 
 			title, completed, err := repo.GetByID(ctx, todoID)
-			assert.NoError(t, err)
-			assert.Equal(t, tt.wantTitle, title)
-			assert.Equal(t, tt.wantCompleted, completed)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTitle, title)
+			assert.Equal(t, tc.wantCompleted, completed)
 		})
 	}
 }
@@ -129,26 +141,30 @@ func TestTodoRepository_Create(t *testing.T) {
 func TestTodoRepository_GetByID(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name string
-		id   string
+	testCases := []struct {
+		name    string
+		id      string
+		wantErr error
 	}{
 		{
-			name: "returns error for missing todo",
-			id:   "nonexistent",
+			name:    "returns error for missing todo",
+			id:      "nonexistent",
+			wantErr: sql.ErrNoRows,
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			db := setupTestDB(t)
-			repo := NewTodoRepository(db)
-			ctx := context.Background()
+			// GIVEN
+			repo := NewTodoRepository(setupTestDB(t))
 
-			_, _, err := repo.GetByID(ctx, tt.id)
-			assert.Error(t, err)
+			// WHEN
+			_, _, err := repo.GetByID(context.Background(), tc.id)
+
+			// THEN
+			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
 }
@@ -156,7 +172,7 @@ func TestTodoRepository_GetByID(t *testing.T) {
 func TestTodoRepository_MarkComplete(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
+	testCases := []struct {
 		name     string
 		title    string
 		wantDone bool
@@ -168,76 +184,69 @@ func TestTodoRepository_MarkComplete(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			db := setupTestDB(t)
-			repo := NewTodoRepository(db)
+			// GIVEN
+			repo := NewTodoRepository(setupTestDB(t))
 			ctx := context.Background()
 
-			todoID, err := repo.Create(ctx, tt.title)
-			assert.NoError(t, err)
+			todoID, err := repo.Create(ctx, tc.title)
+			require.NoError(t, err)
 
+			// WHEN
 			err = repo.MarkComplete(ctx, todoID)
-			assert.NoError(t, err)
+
+			// THEN
+			require.NoError(t, err)
 
 			_, completed, err := repo.GetByID(ctx, todoID)
-			assert.NoError(t, err)
-			assert.Equal(t, tt.wantDone, completed)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantDone, completed)
 		})
 	}
 }
 
-// TestTodoRepository_TableDriven shows multiple operations in one test.
+// TestTodoRepository_TableDriven shows multiple create scenarios sharing one
+// setup/assertion structure — the case table-driven tests are for.
 func TestTodoRepository_TableDriven(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
+	testCases := []struct {
 		name    string
 		title   string
-		wantErr bool
+		wantErr error
 	}{
-		{
-			name:    "simple title",
-			title:   "Read documentation",
-			wantErr: false,
-		},
-		{
-			name:    "long title",
-			title:   "This is a very long title that should still work fine",
-			wantErr: false,
-		},
-		{
-			name:    "empty title",
-			title:   "",
-			wantErr: false, // DB allows empty, validation in service layer
-		},
+		{name: "simple title", title: "Read documentation"},
+		{name: "long title", title: "This is a very long title that should still work fine"},
+		// The DB allows an empty title; validation belongs to the service layer.
+		{name: "empty title", title: ""},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			db := setupTestDB(t)
-			repo := NewTodoRepository(db)
+			// GIVEN
+			repo := NewTodoRepository(setupTestDB(t))
 			ctx := context.Background()
 
-			// Act
-			todoID, err := repo.Create(ctx, tt.title)
+			// WHEN
+			todoID, err := repo.Create(ctx, tc.title)
 
-			// Assert
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-				assert.NotEmpty(t, todoID)
-
-				// Verify retrieval
-				title, _, err := repo.GetByID(ctx, todoID)
-				assert.NoError(t, err)
-				assert.Equal(t, tt.title, title)
+			// THEN
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
 			}
+
+			require.NoError(t, err)
+			require.NotEmpty(t, todoID)
+
+			title, _, err := repo.GetByID(ctx, todoID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.title, title)
 		})
 	}
 }
