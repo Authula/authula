@@ -498,6 +498,15 @@ func TestRedisSecondaryStorageOperationErrors(t *testing.T) {
 			wantMsg: "redis incr error",
 		},
 		{
+			name: "incr with ttl",
+			op: func(storage *RedisSecondaryStorage) error {
+				ttl := time.Minute
+				_, err := storage.Incr(ctx, "key", &ttl)
+				return err
+			},
+			wantMsg: "redis incr error",
+		},
+		{
 			name:    "ttl",
 			op:      func(storage *RedisSecondaryStorage) error { _, err := storage.TTL(ctx, "key"); return err },
 			wantMsg: "redis ttl error",
