@@ -72,4 +72,4 @@ Always follow the Agent Skills located in the folder `.agents/skills/` as it con
 
 ## Extra notes
 
-Always use the `don't waffle` skill in every chat/session by default.
+- Always use the `don't waffle` skill in every chat/session by default. Also use it when writing PR descriptions.
