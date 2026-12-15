@@ -130,6 +130,10 @@ func (p *ApiKeyPlugin) applyApiKeyRateLimit(reqCtx *models.RequestContext, apiKe
 		p.logger.Error(fmt.Sprintf("failed to get rule for API Key: %s", apiKey.ID), "error", err.Error())
 		return
 	}
+	if rule == nil {
+		p.logger.Error(fmt.Sprintf("no rate limit rule found for API Key: %s", apiKey.ID))
+		return
+	}
 
 	allowed, count, resetAt, err := p.rateLimiterService.CheckAndIncrement(ctx, apiKey.KeyHash, rule.Window, rule.MaxRequests)
 	if err != nil {

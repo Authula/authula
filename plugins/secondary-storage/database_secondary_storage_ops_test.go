@@ -126,14 +126,40 @@ func TestDatabaseStorageIncrWithTTL(t *testing.T) {
 	assert.Positive(t, *remaining)
 	assert.LessOrEqual(t, *remaining, ttl)
 
-	// A nil TTL on a later increment clears the stored expiry.
+	// A nil TTL on a later increment must preserve the stored expiry.
 	count, err = storage.Incr(ctx, "counter", nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, count)
 
 	remaining, err = storage.TTL(ctx, "counter")
 	require.NoError(t, err)
-	assert.Nil(t, remaining)
+	require.NotNil(t, remaining)
+	assert.LessOrEqual(t, *remaining, ttl)
+}
+
+func TestDatabaseStorageIncrRepairsPersistentEntry(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN a counter entry that exists without an expiry
+	db := newTestDB(t)
+	storage := newTestDatabaseStorage(t, db)
+	ctx := context.Background()
+	ttl := 10 * time.Second
+
+	insertTestEntry(t, db, "counter", "41", nil)
+
+	// WHEN incrementing with a TTL
+	count, err := storage.Incr(ctx, "counter", &ttl)
+
+	// THEN the expiry is repaired without resetting the count
+	require.NoError(t, err)
+	assert.Equal(t, 42, count)
+
+	remaining, err := storage.TTL(ctx, "counter")
+	require.NoError(t, err)
+	require.NotNil(t, remaining)
+	assert.Positive(t, *remaining)
+	assert.LessOrEqual(t, *remaining, ttl)
 }
 
 func TestDatabaseStorageIncrRestartsExpiredCounter(t *testing.T) {

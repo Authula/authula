@@ -176,6 +176,21 @@ func TestApiKeyPluginHook_ValidateApiKey(t *testing.T) {
 			},
 		},
 		{
+			name: "missing rate limit rule fails open",
+			verifyResult: &types.VerifyApiKeyResult{Valid: true, ApiKey: func() *types.ApiKey {
+				apiKey := &types.ApiKey{ID: "api-key-1", KeyHash: "hashed-api-key-1", OwnerID: "user-1", OwnerType: types.OwnerTypeUser, RateLimitEnabled: true}
+				return apiKey
+			}()},
+			userSetup: func(us *internaltests.MockUserService) {
+				us.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1"}, nil).Once()
+			},
+			rateLimitSetup: func(rateLimitService *internaltests.MockRateLimitService) {},
+			expectedActor: &models.Actor{
+				Type: models.ActorUser,
+				ID:   "user-1",
+			},
+		},
+		{
 			name: "rate limit service unavailable fails open",
 			verifyResult: &types.VerifyApiKeyResult{Valid: true, ApiKey: func() *types.ApiKey {
 				apiKey := &types.ApiKey{ID: "api-key-1", KeyHash: "hashed-api-key-1", OwnerID: "user-1", OwnerType: types.OwnerTypeUser, RateLimitEnabled: true}

@@ -59,6 +59,11 @@ func (s *dummySecondaryStorage) Incr(_ context.Context, key string, ttl *time.Du
 	}
 	count := s.values[key].(int) + 1
 	s.values[key] = count
+	if ttl != nil {
+		if _, ok := s.ttls[key]; !ok {
+			s.ttls[key] = *ttl
+		}
+	}
 	return count, nil
 }
 func (s *dummySecondaryStorage) TTL(_ context.Context, key string) (*time.Duration, error) {
@@ -198,51 +203,51 @@ func TestSecondaryStorageProvider_CheckAndIncrement(t *testing.T) {
 	window := time.Minute
 
 	tests := []struct {
-		name        string
-		seed        map[string]any
-		ttls        map[string]time.Duration
-		getErr      error
-		incrErr     error
-		ttlErr      error
-		cancel      bool
-		wantErr     bool
-		wantAllowed bool
-		wantCount   int
-		wantReset   bool
+		name          string
+		seed          map[string]any
+		ttls          map[string]time.Duration
+		getErr        error
+		incrErr       error
+		ttlErr        error
+		cancel        bool
+		wantErr       bool
+		wantAllowed   bool
+		wantCount     int
+		wantReset     bool
+		wantStoredTTL time.Duration
 	}{
 		{
-			name:        "new_entry_uses_window",
-			wantAllowed: true,
-			wantCount:   1,
-			wantReset:   true,
+			name:          "new_entry_uses_window",
+			wantAllowed:   true,
+			wantCount:     1,
+			wantReset:     true,
+			wantStoredTTL: window,
 		},
 		{
-			name:        "existing_entry_uses_ttl",
-			seed:        map[string]any{"key-1": 4},
-			ttls:        map[string]time.Duration{"key-1": 30 * time.Second},
-			wantAllowed: true,
-			wantCount:   5,
-			wantReset:   true,
+			name:          "existing_entry_uses_ttl",
+			seed:          map[string]any{"key-1": 4},
+			ttls:          map[string]time.Duration{"key-1": 30 * time.Second},
+			wantAllowed:   true,
+			wantCount:     5,
+			wantReset:     true,
+			wantStoredTTL: 30 * time.Second,
 		},
 		{
-			name:        "existing_entry_without_ttl_falls_back_to_window",
-			seed:        map[string]any{"key-1": 9},
-			wantAllowed: false,
-			wantCount:   10,
-			wantReset:   true,
+			name:          "existing_entry_without_ttl_is_repaired",
+			seed:          map[string]any{"key-1": 9},
+			wantAllowed:   false,
+			wantCount:     10,
+			wantReset:     true,
+			wantStoredTTL: window,
 		},
 		{
-			name:        "ttl_error_falls_back_to_window",
-			seed:        map[string]any{"key-1": 1},
-			ttlErr:      errors.New("ttl boom"),
-			wantAllowed: true,
-			wantCount:   2,
-			wantReset:   true,
-		},
-		{
-			name:    "storage_get_error",
-			getErr:  errors.New("boom"),
-			wantErr: true,
+			name:          "ttl_error_falls_back_to_window",
+			seed:          map[string]any{"key-1": 1},
+			ttlErr:        errors.New("ttl boom"),
+			wantAllowed:   true,
+			wantCount:     2,
+			wantReset:     true,
+			wantStoredTTL: window,
 		},
 		{
 			name:    "increment_error",
@@ -296,7 +301,33 @@ func TestSecondaryStorageProvider_CheckAndIncrement(t *testing.T) {
 			if tc.wantReset && resetAt.Before(time.Now()) {
 				t.Fatalf("expected reset time in the future, got %v", resetAt)
 			}
+			if tc.wantStoredTTL > 0 {
+				if got := storage.ttls["key-1"]; got != tc.wantStoredTTL {
+					t.Fatalf("expected stored ttl %v, got %v", tc.wantStoredTTL, got)
+				}
+			}
 		})
+	}
+}
+
+func TestSecondaryStorageProvider_CheckAndIncrementRejectsNonPositiveWindow(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN a provider and non-positive windows
+	storage := newDummySecondaryStorage()
+	provider := NewSecondaryStorageProvider("custom", storage)
+
+	for _, window := range []time.Duration{0, -time.Minute} {
+		// WHEN checking with the window
+		_, _, _, err := provider.CheckAndIncrement(context.Background(), "key-1", window, 5)
+
+		// THEN it fails without touching storage
+		if err == nil {
+			t.Fatalf("expected error for window %v, got nil", window)
+		}
+	}
+	if _, ok := storage.values["key-1"]; ok {
+		t.Fatal("expected no stored value for a rejected window")
 	}
 }
 
