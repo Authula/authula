@@ -140,7 +140,7 @@ func TestDatabaseStorageIncrWithTTL(t *testing.T) {
 func TestDatabaseStorageIncrRepairsPersistentEntry(t *testing.T) {
 	t.Parallel()
 
-	// GIVEN a counter entry that exists without an expiry
+	// GIVEN
 	db := newTestDB(t)
 	storage := newTestDatabaseStorage(t, db)
 	ctx := context.Background()
@@ -148,10 +148,10 @@ func TestDatabaseStorageIncrRepairsPersistentEntry(t *testing.T) {
 
 	insertTestEntry(t, db, "counter", "41", nil)
 
-	// WHEN incrementing with a TTL
+	// WHEN
 	count, err := storage.Incr(ctx, "counter", &ttl)
 
-	// THEN the expiry is repaired without resetting the count
+	// THEN
 	require.NoError(t, err)
 	assert.Equal(t, 42, count)
 

@@ -343,18 +343,17 @@ func TestRedisSecondaryStorageIncrAppliesTTLOnlyOnCreation(t *testing.T) {
 }
 
 func TestRedisSecondaryStorageIncrRepairsPersistentKey(t *testing.T) {
-
-	// GIVEN a counter key that exists without an expiry
+	// GIVEN
 	storage, _ := newTestRedisSecondaryStorage(t)
 	ctx := context.Background()
 	ttl := 10 * time.Second
 
 	require.NoError(t, storage.Set(ctx, "counter", "41", nil))
 
-	// WHEN incrementing with a TTL
+	// WHEN
 	count, err := storage.Incr(ctx, "counter", &ttl)
 
-	// THEN the TTL is repaired without resetting the count
+	// THEN
 	require.NoError(t, err)
 	assert.Equal(t, 42, count)
 
@@ -366,13 +365,12 @@ func TestRedisSecondaryStorageIncrRepairsPersistentKey(t *testing.T) {
 }
 
 func TestRedisSecondaryStorageIncrConcurrentCreation(t *testing.T) {
-
-	// GIVEN no counter key
+	// GIVEN
 	storage, _ := newTestRedisSecondaryStorage(t)
 	ctx := context.Background()
 	ttl := time.Minute
 
-	// WHEN many goroutines increment the same new key at once
+	// WHEN
 	const goroutines = 50
 	errs := make(chan error, goroutines)
 	for range goroutines {
@@ -385,7 +383,7 @@ func TestRedisSecondaryStorageIncrConcurrentCreation(t *testing.T) {
 		assert.NoError(t, <-errs)
 	}
 
-	// THEN every increment counted and the key has an expiry
+	// THEN
 	value, err := storage.Get(ctx, "counter")
 	require.NoError(t, err)
 	assert.Equal(t, "50", value)
@@ -398,16 +396,15 @@ func TestRedisSecondaryStorageIncrConcurrentCreation(t *testing.T) {
 }
 
 func TestRedisSecondaryStorageIncrRejectsNonPositiveTTL(t *testing.T) {
-
-	// GIVEN a zero TTL
+	// GIVEN
 	storage, _ := newTestRedisSecondaryStorage(t)
 	ctx := context.Background()
 	zeroTTL := time.Duration(0)
 
-	// WHEN incrementing with a TTL
+	// WHEN
 	_, err := storage.Incr(ctx, "counter", &zeroTTL)
 
-	// THEN it fails and no key is created
+	// THEN
 	require.Error(t, err)
 
 	value, err := storage.Get(ctx, "counter")

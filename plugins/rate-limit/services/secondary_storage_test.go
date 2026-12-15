@@ -313,15 +313,15 @@ func TestSecondaryStorageProvider_CheckAndIncrement(t *testing.T) {
 func TestSecondaryStorageProvider_CheckAndIncrementRejectsNonPositiveWindow(t *testing.T) {
 	t.Parallel()
 
-	// GIVEN a provider and non-positive windows
+	// GIVEN
 	storage := newDummySecondaryStorage()
 	provider := NewSecondaryStorageProvider("custom", storage)
 
 	for _, window := range []time.Duration{0, -time.Minute} {
-		// WHEN checking with the window
+		// WHEN
 		_, _, _, err := provider.CheckAndIncrement(context.Background(), "key-1", window, 5)
 
-		// THEN it fails without touching storage
+		// THEN
 		if err == nil {
 			t.Fatalf("expected error for window %v, got nil", window)
 		}

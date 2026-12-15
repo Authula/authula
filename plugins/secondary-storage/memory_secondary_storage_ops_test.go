@@ -66,7 +66,7 @@ func TestMemorySecondaryStorageIncrWithTTL(t *testing.T) {
 func TestMemorySecondaryStorageIncrRepairsPersistentEntry(t *testing.T) {
 	t.Parallel()
 
-	// GIVEN a counter entry that exists without an expiry
+	// GIVEN
 	storage := newTestMemorySecondaryStorage()
 	t.Cleanup(func() {
 		assert.NoError(t, storage.Close())
@@ -76,10 +76,10 @@ func TestMemorySecondaryStorageIncrRepairsPersistentEntry(t *testing.T) {
 
 	require.NoError(t, storage.Set(ctx, "counter", "41", nil))
 
-	// WHEN incrementing with a TTL
+	// WHEN
 	count, err := storage.Incr(ctx, "counter", &ttl)
 
-	// THEN the expiry is repaired without resetting the count
+	// THEN
 	require.NoError(t, err)
 	assert.Equal(t, 42, count)
 
