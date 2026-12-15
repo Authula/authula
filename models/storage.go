@@ -22,6 +22,9 @@ type SecondaryStorage interface {
 	// Delete removes the value associated with the given key.
 	Delete(ctx context.Context, key string) error
 	// Incr increments an integer value associated with the given key.
+	// A nil ttl preserves any existing expiry. A non-nil ttl is applied
+	// only when the key is created or exists without an expiry; it never
+	// extends or clears an existing expiry.
 	Incr(ctx context.Context, key string, ttl *time.Duration) (int, error)
 	// TTL retrieves the time-to-live (TTL) for the given key.
 	TTL(ctx context.Context, key string) (*time.Duration, error)

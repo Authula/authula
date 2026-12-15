@@ -130,7 +130,8 @@ func (storage *MemorySecondaryStorage) Delete(ctx context.Context, key string) e
 
 // Incr increments the integer value stored at key by 1.
 // If the key does not exist, it is initialized to 0 and then incremented to 1.
-// If ttl is provided, it will be set or updated on the key.
+// A nil ttl preserves any existing expiry. A non-nil ttl is applied only
+// when the key is created or exists without an expiry.
 // Expired entries are deleted immediately before incrementing.
 func (storage *MemorySecondaryStorage) Incr(ctx context.Context, key string, ttl *time.Duration) (int, error) {
 	select {
@@ -143,6 +144,7 @@ func (storage *MemorySecondaryStorage) Incr(ctx context.Context, key string, ttl
 	defer storage.mu.Unlock()
 
 	var count int
+	var existingExpiresAt *time.Time
 
 	if entry, exists := storage.store[key]; exists {
 		// Delete if expired
@@ -152,6 +154,7 @@ func (storage *MemorySecondaryStorage) Incr(ctx context.Context, key string, ttl
 			// Entry exists and is not expired
 			if num, err := strconv.Atoi(entry.value); err == nil {
 				count = num
+				existingExpiresAt = entry.expiresAt
 			} else {
 				return 0, fmt.Errorf("value at key %s is not a valid integer: %w", key, err)
 			}
@@ -161,10 +164,11 @@ func (storage *MemorySecondaryStorage) Incr(ctx context.Context, key string, ttl
 	count++
 
 	entry := &storageEntry{
-		value: strconv.Itoa(count),
+		value:     strconv.Itoa(count),
+		expiresAt: existingExpiresAt,
 	}
 
-	if ttl != nil {
+	if entry.expiresAt == nil && ttl != nil {
 		expiresAt := time.Now().Add(*ttl)
 		entry.expiresAt = &expiresAt
 	}

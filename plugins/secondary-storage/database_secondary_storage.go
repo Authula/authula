@@ -218,7 +218,7 @@ func (storage *DatabaseSecondaryStorage) Incr(ctx context.Context, key string, t
 		newEntry.ExpiresAt = &expiresAt
 	}
 
-	_, err = storage.db.NewInsert().Model(&newEntry).On("CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at").Exec(ctx)
+	_, err = storage.db.NewInsert().Model(&newEntry).On("CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = COALESCE(expires_at, EXCLUDED.expires_at)").Exec(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("database error: %w", err)
 	}

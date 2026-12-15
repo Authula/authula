@@ -59,7 +59,35 @@ func TestMemorySecondaryStorageIncrWithTTL(t *testing.T) {
 
 	remaining, err = storage.TTL(ctx, "counter")
 	require.NoError(t, err)
-	assert.Nil(t, remaining, "incrementing without a ttl replaces the entry without an expiry")
+	require.NotNil(t, remaining, "incrementing without a ttl must preserve the existing expiry")
+	assert.LessOrEqual(t, *remaining, ttl)
+}
+
+func TestMemorySecondaryStorageIncrRepairsPersistentEntry(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	storage := newTestMemorySecondaryStorage()
+	t.Cleanup(func() {
+		assert.NoError(t, storage.Close())
+	})
+	ctx := context.Background()
+	ttl := 10 * time.Second
+
+	require.NoError(t, storage.Set(ctx, "counter", "41", nil))
+
+	// WHEN
+	count, err := storage.Incr(ctx, "counter", &ttl)
+
+	// THEN
+	require.NoError(t, err)
+	assert.Equal(t, 42, count)
+
+	remaining, err := storage.TTL(ctx, "counter")
+	require.NoError(t, err)
+	require.NotNil(t, remaining)
+	assert.Positive(t, *remaining)
+	assert.LessOrEqual(t, *remaining, ttl)
 }
 
 func TestMemorySecondaryStorageIncrRestartsExpiredCounter(t *testing.T) {

@@ -57,37 +57,19 @@ func (p *SecondaryStorageProvider) CheckAndIncrement(ctx context.Context, key st
 	default:
 	}
 
+	if window <= 0 {
+		return false, 0, time.Time{}, fmt.Errorf("rate limit window must be positive, got %s", window)
+	}
+
 	now := time.Now()
 
-	existing, err := p.storage.Get(ctx, key)
-	if err != nil {
-		return false, 0, time.Time{}, fmt.Errorf("failed to get rate limit count: %w", err)
-	}
-
-	var resetTime time.Time
-	if existing == nil {
-		// New entry - increment with TTL set to window
-		count, err := p.storage.Incr(ctx, key, &window)
-		if err != nil {
-			return false, 0, time.Time{}, fmt.Errorf("failed to increment rate limit: %w", err)
-		}
-		resetTime = now.Add(window)
-		return count <= maxRequests, count, resetTime, nil
-	}
-
-	// Existing entry - increment without updating TTL
-	count, err := p.storage.Incr(ctx, key, nil)
+	count, err := p.storage.Incr(ctx, key, &window)
 	if err != nil {
 		return false, 0, time.Time{}, fmt.Errorf("failed to increment rate limit: %w", err)
 	}
 
-	// Get the remaining TTL from storage
-	ttl, err := p.storage.TTL(ctx, key)
-	if err != nil || ttl == nil || *ttl <= 0 {
-		// Fallback if TTL can't be retrieved
-		resetTime = now.Add(window)
-	} else {
-		// Calculate reset time based on actual TTL remaining
+	resetTime := now.Add(window)
+	if ttl, err := p.storage.TTL(ctx, key); err == nil && ttl != nil && *ttl > 0 {
 		resetTime = now.Add(*ttl)
 	}
 

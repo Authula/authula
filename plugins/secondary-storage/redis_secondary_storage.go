@@ -110,24 +110,36 @@ func (rs *RedisSecondaryStorage) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+var incrWithTTLScript = redis.NewScript(`
+local count = redis.call('INCR', KEYS[1])
+if count == 1 or redis.call('PTTL', KEYS[1]) == -1 then
+	redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return count
+`)
+
 // Incr atomically increments an integer value in Redis by 1
 // If the key does not exist, it is set to 1
-// If a TTL is provided, it is only applied on key creation
+// If a TTL is provided, it is applied on key creation, or to repair a
+// key that exists without an expiry. An existing expiry is never extended.
 func (rs *RedisSecondaryStorage) Incr(ctx context.Context, key string, ttl *time.Duration) (int, error) {
-	exists, err := rs.client.Exists(ctx, key).Result()
-	if err != nil {
-		return 0, fmt.Errorf("redis exists check error: %w", err)
+	if ttl != nil {
+		ttlMillis := ttl.Milliseconds()
+		if ttlMillis <= 0 {
+			return 0, fmt.Errorf("redis incr ttl must be positive, got %s", *ttl)
+		}
+
+		val, err := incrWithTTLScript.Run(ctx, rs.client, []string{key}, ttlMillis).Int()
+		if err != nil {
+			return 0, fmt.Errorf("redis incr error: %w", err)
+		}
+
+		return val, nil
 	}
 
 	val, err := rs.client.Incr(ctx, key).Result()
 	if err != nil {
 		return 0, fmt.Errorf("redis incr error: %w", err)
-	}
-
-	if exists == 0 && ttl != nil {
-		if err := rs.client.Expire(ctx, key, *ttl).Err(); err != nil {
-			return 0, fmt.Errorf("redis expire error: %w", err)
-		}
 	}
 
 	return int(val), nil

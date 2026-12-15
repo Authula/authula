@@ -21,18 +21,19 @@ func TestRateLimitPluginCheckEndpointRateLimitHook(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name                string
-		method              string
-		requestURI          string
-		clientIP            string
-		routePattern        string
-		config              types.RateLimitPluginConfig
-		provider            *plugintests.FakeRateLimitProvider
-		expectedHandled     bool
-		expectedStatusCode  int
-		expectedLimit       string
-		expectedRemaining   string
-		expectedProviderKey string
+		name                   string
+		method                 string
+		requestURI             string
+		clientIP               string
+		routePattern           string
+		config                 types.RateLimitPluginConfig
+		provider               *plugintests.FakeRateLimitProvider
+		expectedHandled        bool
+		expectedStatusCode     int
+		expectedLimit          string
+		expectedRemaining      string
+		expectedProviderKey    string
+		expectedProviderWindow time.Duration
 	}{
 		{
 			name:       "ignores unsupported methods",
@@ -104,6 +105,8 @@ func TestRateLimitPluginCheckEndpointRateLimitHook(t *testing.T) {
 			expectedLimit:       "2",
 			expectedRemaining:   "1",
 			expectedProviderKey: "ratelimit:{127.0.0.1}:335933e86f5c1d0e5c215f9399d23d30cf190d0d48dccfad9db4fc992d47b554",
+			// The endpoint counter must carry the custom rule window so its TTL matches the rule.
+			expectedProviderWindow: 2 * time.Minute,
 		},
 		{
 			name:       "custom rule with methods matching request method",
@@ -264,6 +267,8 @@ func TestRateLimitPluginCheckEndpointRateLimitHook(t *testing.T) {
 			expectedLimit:       "10",
 			expectedRemaining:   "9",
 			expectedProviderKey: "ratelimit:{127.0.0.1}:a2aa82efc70403a7a2e6a07ab0e8befaf6df33a448c3338b96264a371aa7faf4",
+			// The endpoint counter must carry the global window so its TTL matches the config.
+			expectedProviderWindow: time.Minute,
 		},
 		{
 			name:         "auto-pattern fallback creates key for wildcard route",
@@ -479,6 +484,9 @@ func TestRateLimitPluginCheckEndpointRateLimitHook(t *testing.T) {
 			}
 			if tc.expectedProviderKey != "" && tc.provider.LastCheckKey != tc.expectedProviderKey {
 				t.Fatalf("expected provider key %q, got %q", tc.expectedProviderKey, tc.provider.LastCheckKey)
+			}
+			if tc.expectedProviderWindow > 0 && tc.provider.LastCheckWindow != tc.expectedProviderWindow {
+				t.Fatalf("expected provider window %v, got %v", tc.expectedProviderWindow, tc.provider.LastCheckWindow)
 			}
 		})
 	}
