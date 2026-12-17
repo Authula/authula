@@ -74,7 +74,7 @@ func (h *SignUpHandler) Handler() http.HandlerFunc {
 			ID:   result.User.ID,
 			Type: models.ActorUser,
 		})
-		if h.PluginConfig.AutoSignIn {
+		if result.Session != nil && result.SessionToken != "" {
 			reqCtx.Values[models.ContextSessionID.String()] = result.Session.ID
 			reqCtx.Values[models.ContextSessionToken.String()] = result.SessionToken
 			reqCtx.Values[models.ContextAuthSuccess.String()] = true
