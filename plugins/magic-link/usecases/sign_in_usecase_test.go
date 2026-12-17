@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -411,7 +412,9 @@ func TestSignInUseCase_BuiltInMailer(t *testing.T) {
 			}
 
 			if tc.wantLog != "" {
-				assert.Contains(t, logger.messagesSnapshot(), tc.wantLog)
+				require.Eventually(t, func() bool {
+					return slices.Contains(logger.messagesSnapshot(), tc.wantLog)
+				}, 5*time.Second, 10*time.Millisecond, "expected log %q, got %v", tc.wantLog, logger.messagesSnapshot())
 				return
 			}
 
