@@ -9,6 +9,18 @@ import (
 
 // Usecases
 
+type MockSignInUseCase struct {
+	mock.Mock
+}
+
+func (m *MockSignInUseCase) SignIn(ctx context.Context, name *string, email string, callbackURL *string) (*types.MagicLinkSignInResult, error) {
+	args := m.Called(ctx, name, email, callbackURL)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*types.MagicLinkSignInResult), args.Error(1)
+}
+
 type MockVerifyUseCase struct {
 	mock.Mock
 }

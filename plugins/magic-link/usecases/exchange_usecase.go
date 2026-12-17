@@ -7,6 +7,7 @@ import (
 
 	coreerrors "github.com/Authula/authula/core/errors"
 	"github.com/Authula/authula/models"
+	magicconstants "github.com/Authula/authula/plugins/magic-link/constants"
 	"github.com/Authula/authula/plugins/magic-link/types"
 	rootservices "github.com/Authula/authula/services"
 )
@@ -52,6 +53,14 @@ func (uc *ExchangeUseCaseImpl) Exchange(
 
 	if user == nil {
 		return nil, fmt.Errorf("user not found")
+	}
+
+	hasPassword, err := hasPasswordCredential(ctx, uc.AccountService, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if hasPassword {
+		return nil, magicconstants.ErrAccountHasPasswordCredential
 	}
 
 	if err := uc.VerificationService.Delete(ctx, verification.ID); err != nil {

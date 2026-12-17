@@ -6,118 +6,158 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	internaltests "github.com/Authula/authula/internal/tests"
-	"github.com/Authula/authula/models"
+	magicconstants "github.com/Authula/authula/plugins/magic-link/constants"
 	plugintests "github.com/Authula/authula/plugins/magic-link/tests"
 	"github.com/Authula/authula/plugins/magic-link/types"
 )
 
+var errMockVerify = errors.New("some error")
+
+type verifyHandlerFixture struct {
+	handler *VerifyHandler
+	useCase *plugintests.MockVerifyUseCase
+}
+
+func newVerifyHandlerFixture(t *testing.T, trustedOrigins []string) *verifyHandlerFixture {
+	t.Helper()
+
+	fixture := &verifyHandlerFixture{useCase: new(plugintests.MockVerifyUseCase)}
+	fixture.handler = &VerifyHandler{
+		UseCase:        fixture.useCase,
+		TrustedOrigins: trustedOrigins,
+	}
+
+	t.Cleanup(func() {
+		fixture.useCase.AssertExpectations(t)
+	})
+
+	return fixture
+}
+
+func (f *verifyHandlerFixture) expectVerify(token string, exchangeToken string, err error) {
+	f.useCase.On("Verify", mock.Anything, token, mock.Anything, mock.Anything).Return(exchangeToken, err).Once()
+}
+
 func TestVerifyHandler_Handler(t *testing.T) {
+	t.Parallel()
+
 	testCases := []struct {
-		name         string
-		target       string
-		trustedHosts []string
-		setup        func(t *testing.T, useCase *plugintests.MockVerifyUseCase)
-		assertResult func(t *testing.T, reqCtx *models.RequestContext)
+		name            string
+		target          string
+		trustedHosts    []string
+		token           string
+		exchangeToken   string
+		useCaseErr      error
+		expectUseCase   bool
+		wantStatus      int
+		wantMessage     string
+		wantToken       string
+		wantRedirectURL string
 	}{
 		{
-			name:         "redirects with code",
-			target:       "/magic-link/verify?token=token-123&callback_url=https://app.example.com/welcome",
-			trustedHosts: []string{"https://app.example.com"},
-			setup: func(t *testing.T, useCase *plugintests.MockVerifyUseCase) {
-				useCase.On("Verify", mock.Anything, "token-123", mock.Anything, mock.Anything).Return("token-123", nil).Once()
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				if reqCtx.RedirectURL != "https://app.example.com/welcome?token=token-123" {
-					t.Fatalf("expected redirect with token, got %q", reqCtx.RedirectURL)
-				}
-				if reqCtx.ResponseStatus != http.StatusFound {
-					t.Fatalf("expected 302 status, got %d", reqCtx.ResponseStatus)
-				}
-				if !reqCtx.Handled {
-					t.Fatal("expected request to be handled after redirect")
-				}
-			},
+			name:            "redirects with code",
+			target:          "/magic-link/verify?token=token-123&callback_url=https://app.example.com/welcome",
+			trustedHosts:    []string{"https://app.example.com"},
+			token:           "token-123",
+			exchangeToken:   "token-123",
+			expectUseCase:   true,
+			wantStatus:      http.StatusFound,
+			wantRedirectURL: "https://app.example.com/welcome?token=token-123",
 		},
 		{
-			name:   "returns JSON code",
-			target: "/magic-link/verify?token=abc",
-			setup: func(t *testing.T, useCase *plugintests.MockVerifyUseCase) {
-				useCase.On("Verify", mock.Anything, "abc", mock.Anything, mock.Anything).Return("token-123", nil).Once()
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				if reqCtx.ResponseStatus != http.StatusOK {
-					t.Fatalf("expected status OK, got %d", reqCtx.ResponseStatus)
-				}
-
-				var resp types.MagicLinkVerifyResponse
-				if err := json.Unmarshal(reqCtx.ResponseBody, &resp); err != nil {
-					t.Fatalf("expected JSON body, got error: %v", err)
-				}
-				if resp.Token != "token-123" {
-					t.Fatalf("expected token 'token-123', got %q", resp.Token)
-				}
-			},
+			name:          "returns JSON code",
+			target:        "/magic-link/verify?token=abc",
+			token:         "abc",
+			exchangeToken: "token-123",
+			expectUseCase: true,
+			wantStatus:    http.StatusOK,
+			wantMessage:   "magic link successfully verified",
+			wantToken:     "token-123",
 		},
 		{
-			name:   "missing token",
-			target: "/magic-link/verify",
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				internaltests.AssertErrorMessage(t, reqCtx, http.StatusBadRequest, "token is required")
-			},
+			name:        "missing token",
+			target:      "/magic-link/verify",
+			wantStatus:  http.StatusBadRequest,
+			wantMessage: "token is required",
 		},
 		{
-			name:   "invalid callback url",
-			target: "/magic-link/verify?token=abc&callback_url=ht!tp://bad+url",
-			setup: func(t *testing.T, useCase *plugintests.MockVerifyUseCase) {
-				useCase.On("Verify", mock.Anything, "abc", mock.Anything, mock.Anything).Return("token-123", nil).Once()
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				internaltests.AssertErrorMessage(t, reqCtx, http.StatusBadRequest, "invalid callback_url")
-			},
+			name:          "invalid callback url",
+			target:        "/magic-link/verify?token=abc&callback_url=ht!tp://bad+url",
+			token:         "abc",
+			exchangeToken: "token-123",
+			expectUseCase: true,
+			wantStatus:    http.StatusBadRequest,
+			wantMessage:   "invalid callback_url",
 		},
 		{
-			name:         "untrusted callback url",
-			target:       "/magic-link/verify?token=abc&callback_url=https://evil.com",
-			trustedHosts: []string{"https://trusted.com"},
-			setup: func(t *testing.T, useCase *plugintests.MockVerifyUseCase) {
-				useCase.On("Verify", mock.Anything, "abc", mock.Anything, mock.Anything).Return("token-123", nil).Once()
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				internaltests.AssertErrorMessage(t, reqCtx, http.StatusBadRequest, "callback_url is not a trusted origin")
-			},
+			name:          "untrusted callback url",
+			target:        "/magic-link/verify?token=abc&callback_url=https://evil.com",
+			trustedHosts:  []string{"https://trusted.com"},
+			token:         "abc",
+			exchangeToken: "token-123",
+			expectUseCase: true,
+			wantStatus:    http.StatusBadRequest,
+			wantMessage:   "callback_url is not a trusted origin",
 		},
 		{
-			name:   "use case error",
-			target: "/magic-link/verify?token=abc",
-			setup: func(t *testing.T, useCase *plugintests.MockVerifyUseCase) {
-				useCase.On("Verify", mock.Anything, "abc", mock.Anything, mock.Anything).Return("", errors.New("some error")).Once()
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				internaltests.AssertErrorMessage(t, reqCtx, http.StatusBadRequest, "some error")
-			},
+			name:          "use case error",
+			target:        "/magic-link/verify?token=abc",
+			token:         "abc",
+			useCaseErr:    errMockVerify,
+			expectUseCase: true,
+			wantStatus:    http.StatusBadRequest,
+			wantMessage:   "some error",
+		},
+		{
+			name:          "password credential refusal returns bad request",
+			target:        "/magic-link/verify?token=abc",
+			token:         "abc",
+			useCaseErr:    magicconstants.ErrAccountHasPasswordCredential,
+			expectUseCase: true,
+			wantStatus:    http.StatusBadRequest,
+			wantMessage:   magicconstants.ErrAccountHasPasswordCredential.Error(),
 		},
 	}
 
-	for _, tt := range testCases {
-		t.Run(tt.name, func(t *testing.T) {
-			useCase := &plugintests.MockVerifyUseCase{}
-			if tt.setup != nil {
-				tt.setup(t, useCase)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// GIVEN
+			fixture := newVerifyHandlerFixture(t, tc.trustedHosts)
+			if tc.expectUseCase {
+				fixture.expectVerify(tc.token, tc.exchangeToken, tc.useCaseErr)
 			}
 
-			handler := &VerifyHandler{
-				UseCase:        useCase,
-				TrustedOrigins: tt.trustedHosts,
+			req, w, reqCtx := internaltests.NewHandlerRequestWithActor(t, http.MethodGet, tc.target, nil, nil)
+
+			// WHEN
+			fixture.handler.Handler()(w, req)
+
+			// THEN
+			assert.Equal(t, tc.wantStatus, reqCtx.ResponseStatus)
+			if tc.wantRedirectURL != "" {
+				assert.Equal(t, tc.wantRedirectURL, reqCtx.RedirectURL)
+				assert.True(t, reqCtx.Handled)
+				return
 			}
 
-			req, w, reqCtx := internaltests.NewHandlerRequestWithActor(t, http.MethodGet, tt.target, nil, nil)
-			handler.Handler()(w, req)
+			var messageResp struct {
+				Message string `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal(reqCtx.ResponseBody, &messageResp))
+			assert.Equal(t, tc.wantMessage, messageResp.Message)
 
-			tt.assertResult(t, reqCtx)
-			useCase.AssertExpectations(t)
+			if tc.wantToken != "" {
+				var resp types.MagicLinkVerifyResponse
+				require.NoError(t, json.Unmarshal(reqCtx.ResponseBody, &resp))
+				assert.Equal(t, tc.wantToken, resp.Token)
+			}
 		})
 	}
 }
