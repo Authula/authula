@@ -6,15 +6,57 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Authula/authula/models"
 	"github.com/Authula/authula/plugins/email-password/constants"
-	"github.com/Authula/authula/plugins/email-password/types"
 )
 
-func TestSignInUseCase(t *testing.T) {
+func newSignInTestFixture(t *testing.T) *emailPasswordTestFixture {
+	t.Helper()
+
+	fixture := newEmailPasswordTestFixture()
+	t.Cleanup(func() {
+		fixture.userSvc.AssertExpectations(t)
+		fixture.accountSvc.AssertExpectations(t)
+		fixture.passwordSvc.AssertExpectations(t)
+		fixture.tokenSvc.AssertExpectations(t)
+		fixture.sessionSvc.AssertExpectations(t)
+	})
+
+	return fixture
+}
+
+func (f *emailPasswordTestFixture) expectUserByEmail(email string, user *models.User, err error) {
+	f.userSvc.On("GetByEmail", mock.Anything, email).Return(user, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectAccountByUserID(userID string, account *models.Account, err error) {
+	f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, userID, models.AuthProviderEmail.String()).Return(account, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectPasswordVerify(password, hashedPassword string, matches bool) {
+	f.passwordSvc.On("Verify", password, hashedPassword).Return(matches).Once()
+}
+
+func (f *emailPasswordTestFixture) expectSessionTokenGeneration(token, hashedToken string, err error) {
+	f.tokenSvc.On("Generate").Return(token, err).Once()
+	if err == nil {
+		f.tokenSvc.On("Hash", token).Return(hashedToken).Once()
+	}
+}
+
+func (f *emailPasswordTestFixture) expectSessionCreation(session *models.Session, err error) {
+	f.sessionSvc.On("Create", mock.Anything, "user-1", "hashed-session-token", (*string)(nil), (*string)(nil), time.Hour).Return(session, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectSignedInEventPublished() {
+	f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+}
+
+func TestSignInUseCase_SignIn(t *testing.T) {
 	t.Parallel()
 
 	errUserLookup := errors.New("user lookup failed")
@@ -22,233 +64,300 @@ func TestSignInUseCase(t *testing.T) {
 	errTokenGenerate := errors.New("token generation failed")
 	errSessionCreate := errors.New("session creation failed")
 
-	tests := []struct {
-		name   string
-		setup  func(*emailPasswordTestFixture)
-		assert func(*testing.T, *types.SignInResult, error)
+	testCases := []struct {
+		name                     string
+		password                 string
+		requireEmailVerification bool
+		emailVerified            bool
+		userPresent              bool
+		userErr                  error
+		accountErr               error
+		passwordMatches          bool
+		tokenErr                 error
+		sessionErr               error
+		wantErr                  error
+		wantSessionToken         string
 	}{
 		{
-			name: "invalid credentials when user missing",
-			setup: func(f *emailPasswordTestFixture) {
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(nil, nil).Once()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.ErrorIs(t, err, constants.ErrInvalidCredentials)
-				require.Nil(t, result)
-			},
+			name:                     "rejects unverified user when verification is required and password is correct",
+			password:                 "Password1!",
+			requireEmailVerification: true,
+			emailVerified:            false,
+			userPresent:              true,
+			passwordMatches:          true,
+			wantErr:                  constants.ErrEmailNotVerified,
 		},
 		{
-			name: "invalid credentials when password mismatches",
-			setup: func(f *emailPasswordTestFixture) {
-				password := "hashed"
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(&models.Account{ID: "account-1", UserID: "user-1", Password: &password}, nil).Once()
-				f.passwordSvc.On("Verify", "wrong-password", "hashed").Return(false).Once()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.ErrorIs(t, err, constants.ErrInvalidCredentials)
-				require.Nil(t, result)
-			},
+			name:                     "allows unverified user when verification is not required",
+			password:                 "Password1!",
+			requireEmailVerification: false,
+			emailVerified:            false,
+			userPresent:              true,
+			passwordMatches:          true,
+			wantSessionToken:         "session-token",
 		},
 		{
-			name: "signs in existing user",
-			setup: func(f *emailPasswordTestFixture) {
-				password := "hashed-password"
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(&models.Account{ID: "account-1", UserID: "user-1", Password: &password}, nil).Once()
-				f.passwordSvc.On("Verify", "Password1!", "hashed-password").Return(true).Once()
-				f.tokenSvc.On("Generate").Return("session-token", nil).Once()
-				f.tokenSvc.On("Hash", "session-token").Return("hashed-session-token").Once()
-				f.sessionSvc.On("Create", mock.Anything, "user-1", "hashed-session-token", (*string)(nil), (*string)(nil), time.Hour).Return(&models.Session{ID: "session-1"}, nil).Once()
-				f.eventBus.On("Publish", mock.Anything, mock.Anything).Return(nil).Maybe()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.NoError(t, err)
-				require.NotNil(t, result)
-				require.Equal(t, "session-token", result.SessionToken)
-			},
+			name:                     "allows verified user when verification is required",
+			password:                 "Password1!",
+			requireEmailVerification: true,
+			emailVerified:            true,
+			userPresent:              true,
+			passwordMatches:          true,
+			wantSessionToken:         "session-token",
 		},
 		{
-			name: "returns error when user lookup fails",
-			setup: func(f *emailPasswordTestFixture) {
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(nil, errUserLookup).Once()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.ErrorIs(t, err, errUserLookup)
-				require.Nil(t, result)
-			},
+			name:                     "allows verified user when verification is not required",
+			password:                 "Password1!",
+			requireEmailVerification: false,
+			emailVerified:            true,
+			userPresent:              true,
+			passwordMatches:          true,
+			wantSessionToken:         "session-token",
 		},
 		{
-			name: "returns error when account lookup fails",
-			setup: func(f *emailPasswordTestFixture) {
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, errAccountLookup).Once()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.ErrorIs(t, err, errAccountLookup)
-				require.Nil(t, result)
-			},
+			name:                     "rejects wrong password as invalid credentials for unverified user when verification is required",
+			password:                 "wrong-password",
+			requireEmailVerification: true,
+			emailVerified:            false,
+			userPresent:              true,
+			passwordMatches:          false,
+			wantErr:                  constants.ErrInvalidCredentials,
 		},
 		{
-			name: "returns error when token generation fails",
-			setup: func(f *emailPasswordTestFixture) {
-				password := "hashed-password"
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(&models.Account{ID: "account-1", UserID: "user-1", Password: &password}, nil).Once()
-				f.passwordSvc.On("Verify", "Password1!", "hashed-password").Return(true).Once()
-				f.tokenSvc.On("Generate").Return("", errTokenGenerate).Once()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.ErrorIs(t, err, errTokenGenerate)
-				require.Nil(t, result)
-			},
+			name:                     "rejects wrong password as invalid credentials for verified user when verification is required",
+			password:                 "wrong-password",
+			requireEmailVerification: true,
+			emailVerified:            true,
+			userPresent:              true,
+			passwordMatches:          false,
+			wantErr:                  constants.ErrInvalidCredentials,
 		},
 		{
-			name: "returns error when session creation fails",
-			setup: func(f *emailPasswordTestFixture) {
-				password := "hashed-password"
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(&models.Account{ID: "account-1", UserID: "user-1", Password: &password}, nil).Once()
-				f.passwordSvc.On("Verify", "Password1!", "hashed-password").Return(true).Once()
-				f.tokenSvc.On("Generate").Return("session-token", nil).Once()
-				f.tokenSvc.On("Hash", "session-token").Return("hashed-session-token").Once()
-				f.sessionSvc.On("Create", mock.Anything, "user-1", "hashed-session-token", (*string)(nil), (*string)(nil), time.Hour).Return(nil, errSessionCreate).Once()
-			},
-			assert: func(t *testing.T, result *types.SignInResult, err error) {
-				require.ErrorIs(t, err, errSessionCreate)
-				require.Nil(t, result)
-			},
+			name:                     "rejects wrong password as invalid credentials for unverified user when verification is not required",
+			password:                 "wrong-password",
+			requireEmailVerification: false,
+			emailVerified:            false,
+			userPresent:              true,
+			passwordMatches:          false,
+			wantErr:                  constants.ErrInvalidCredentials,
+		},
+		{
+			name:     "rejects missing user as invalid credentials",
+			password: "Password1!",
+			wantErr:  constants.ErrInvalidCredentials,
+		},
+		{
+			name:     "returns error when user lookup fails",
+			password: "Password1!",
+			userErr:  errUserLookup,
+			wantErr:  errUserLookup,
+		},
+		{
+			name:                     "returns error when account lookup fails",
+			password:                 "Password1!",
+			requireEmailVerification: true,
+			emailVerified:            true,
+			userPresent:              true,
+			accountErr:               errAccountLookup,
+			wantErr:                  errAccountLookup,
+		},
+		{
+			name:                     "returns error when token generation fails",
+			password:                 "Password1!",
+			requireEmailVerification: true,
+			emailVerified:            true,
+			userPresent:              true,
+			passwordMatches:          true,
+			tokenErr:                 errTokenGenerate,
+			wantErr:                  errTokenGenerate,
+		},
+		{
+			name:                     "returns error when session creation fails",
+			password:                 "Password1!",
+			requireEmailVerification: true,
+			emailVerified:            true,
+			userPresent:              true,
+			passwordMatches:          true,
+			sessionErr:               errSessionCreate,
+			wantErr:                  errSessionCreate,
 		},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			if tc.setup != nil {
-				tc.setup(f)
+
+			// GIVEN
+			fixture := newSignInTestFixture(t)
+			fixture.pluginConfig.RequireEmailVerification = tc.requireEmailVerification
+
+			switch {
+			case tc.userErr != nil:
+				fixture.expectUserByEmail("test@example.com", nil, tc.userErr)
+			case !tc.userPresent:
+				fixture.expectUserByEmail("test@example.com", nil, nil)
+			default:
+				user := &models.User{ID: "user-1", Email: "test@example.com", EmailVerified: tc.emailVerified}
+				fixture.expectUserByEmail("test@example.com", user, nil)
+
+				if tc.accountErr != nil {
+					fixture.expectAccountByUserID("user-1", nil, tc.accountErr)
+					break
+				}
+
+				account := &models.Account{ID: "account-1", UserID: "user-1", Password: new("hashed-password")}
+				fixture.expectAccountByUserID("user-1", account, nil)
+				fixture.expectPasswordVerify(tc.password, "hashed-password", tc.passwordMatches)
+
+				if tc.passwordMatches && (!tc.requireEmailVerification || tc.emailVerified) {
+					if tc.tokenErr != nil {
+						fixture.expectSessionTokenGeneration("", "", tc.tokenErr)
+					} else {
+						fixture.expectSessionTokenGeneration("session-token", "hashed-session-token", nil)
+						if tc.sessionErr != nil {
+							fixture.expectSessionCreation(nil, tc.sessionErr)
+						} else {
+							fixture.expectSessionCreation(&models.Session{ID: "session-1", UserID: "user-1"}, nil)
+							fixture.expectSignedInEventPublished()
+						}
+					}
+				}
 			}
-			password := "Password1!"
-			if tc.name == "invalid credentials when password mismatches" {
-				password = "wrong-password"
+
+			// WHEN
+			result, err := fixture.signInUseCase().SignIn(context.Background(), "test@example.com", tc.password, nil, nil, nil)
+
+			// THEN
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, result)
+
+				if errors.Is(tc.wantErr, constants.ErrEmailNotVerified) || errors.Is(tc.wantErr, constants.ErrInvalidCredentials) {
+					fixture.tokenSvc.AssertNotCalled(t, "Generate")
+					fixture.tokenSvc.AssertNotCalled(t, "Hash", "session-token")
+					fixture.sessionSvc.AssertNotCalled(t, "Create", mock.Anything, "user-1", "hashed-session-token", (*string)(nil), (*string)(nil), time.Hour)
+				}
+				return
 			}
-			result, err := f.signInUseCase().SignIn(context.Background(), "test@example.com", password, nil, nil, nil)
-			tc.assert(t, result, err)
-			f.userSvc.AssertExpectations(t)
-			f.accountSvc.AssertExpectations(t)
-			f.passwordSvc.AssertExpectations(t)
-			f.sessionSvc.AssertExpectations(t)
-			f.tokenSvc.AssertExpectations(t)
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.NotNil(t, result.User)
+			require.NotNil(t, result.Session)
+			assert.Equal(t, "user-1", result.User.ID)
+			assert.Equal(t, tc.emailVerified, result.User.EmailVerified)
+			assert.Equal(t, "session-1", result.Session.ID)
+			assert.Equal(t, tc.wantSessionToken, result.SessionToken)
 		})
 	}
 }
 
-func TestSignInUseCaseGetSessionByID(t *testing.T) {
+func TestSignInUseCase_GetSessionByID(t *testing.T) {
 	t.Parallel()
 
 	errSessionLookup := errors.New("session lookup failed")
 
-	tests := []struct {
-		name   string
-		setup  func(*emailPasswordTestFixture)
-		assert func(*testing.T, *models.Session, error)
+	testCases := []struct {
+		name      string
+		sessionID string
+		wantID    string
+		wantErr   error
 	}{
-		{
-			name: "returns session when it exists",
-			setup: func(f *emailPasswordTestFixture) {
-				f.sessionSvc.On("GetByID", mock.Anything, "session-1").Return(&models.Session{ID: "session-1", UserID: "user-1"}, nil).Once()
-			},
-			assert: func(t *testing.T, session *models.Session, err error) {
-				require.NoError(t, err)
-				require.NotNil(t, session)
-				require.Equal(t, "session-1", session.ID)
-			},
-		},
-		{
-			name: "returns nil without error when session is not found",
-			setup: func(f *emailPasswordTestFixture) {
-				f.sessionSvc.On("GetByID", mock.Anything, "session-1").Return(nil, nil).Once()
-			},
-			assert: func(t *testing.T, session *models.Session, err error) {
-				require.NoError(t, err)
-				require.Nil(t, session)
-			},
-		},
-		{
-			name: "returns error when session lookup fails",
-			setup: func(f *emailPasswordTestFixture) {
-				f.sessionSvc.On("GetByID", mock.Anything, "session-1").Return(nil, errSessionLookup).Once()
-			},
-			assert: func(t *testing.T, session *models.Session, err error) {
-				require.ErrorIs(t, err, errSessionLookup)
-				require.Nil(t, session)
-			},
-		},
+		{name: "returns session when it exists", sessionID: "session-1", wantID: "session-1"},
+		{name: "returns nil without error when session is not found", sessionID: "session-1"},
+		{name: "returns error when session lookup fails", sessionID: "session-1", wantErr: errSessionLookup},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			tc.setup(f)
-			session, err := f.signInUseCase().GetSessionByID(context.Background(), "session-1")
-			tc.assert(t, session, err)
-			f.sessionSvc.AssertExpectations(t)
+
+			// GIVEN
+			fixture := newSignInTestFixture(t)
+			switch {
+			case tc.wantErr != nil:
+				fixture.sessionSvc.On("GetByID", mock.Anything, tc.sessionID).Return(nil, tc.wantErr).Once()
+			case tc.wantID == "":
+				fixture.sessionSvc.On("GetByID", mock.Anything, tc.sessionID).Return(nil, nil).Once()
+			default:
+				fixture.sessionSvc.On("GetByID", mock.Anything, tc.sessionID).Return(&models.Session{ID: tc.wantID, UserID: "user-1"}, nil).Once()
+			}
+
+			// WHEN
+			session, err := fixture.signInUseCase().GetSessionByID(context.Background(), tc.sessionID)
+
+			// THEN
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, session)
+				return
+			}
+
+			require.NoError(t, err)
+			if tc.wantID == "" {
+				assert.Nil(t, session)
+				return
+			}
+			require.NotNil(t, session)
+			assert.Equal(t, tc.wantID, session.ID)
+			assert.Equal(t, "user-1", session.UserID)
 		})
 	}
 }
 
-func TestSignInUseCaseGetUserByID(t *testing.T) {
+func TestSignInUseCase_GetUserByID(t *testing.T) {
 	t.Parallel()
 
 	errUserLookup := errors.New("user lookup failed")
 
-	tests := []struct {
-		name   string
-		setup  func(*emailPasswordTestFixture)
-		assert func(*testing.T, *models.User, error)
+	testCases := []struct {
+		name    string
+		userID  string
+		wantID  string
+		wantErr error
 	}{
-		{
-			name: "returns user when it exists",
-			setup: func(f *emailPasswordTestFixture) {
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-			},
-			assert: func(t *testing.T, user *models.User, err error) {
-				require.NoError(t, err)
-				require.NotNil(t, user)
-				require.Equal(t, "user-1", user.ID)
-			},
-		},
-		{
-			name: "returns nil without error when user is not found",
-			setup: func(f *emailPasswordTestFixture) {
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(nil, nil).Once()
-			},
-			assert: func(t *testing.T, user *models.User, err error) {
-				require.NoError(t, err)
-				require.Nil(t, user)
-			},
-		},
-		{
-			name: "returns error when user lookup fails",
-			setup: func(f *emailPasswordTestFixture) {
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(nil, errUserLookup).Once()
-			},
-			assert: func(t *testing.T, user *models.User, err error) {
-				require.ErrorIs(t, err, errUserLookup)
-				require.Nil(t, user)
-			},
-		},
+		{name: "returns user when it exists", userID: "user-1", wantID: "user-1"},
+		{name: "returns nil without error when user is not found", userID: "user-1"},
+		{name: "returns error when user lookup fails", userID: "user-1", wantErr: errUserLookup},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			tc.setup(f)
-			user, err := f.signInUseCase().GetUserByID(context.Background(), "user-1")
-			tc.assert(t, user, err)
-			f.userSvc.AssertExpectations(t)
+
+			// GIVEN
+			fixture := newSignInTestFixture(t)
+			switch {
+			case tc.wantErr != nil:
+				fixture.expectUserByIDLookup(tc.userID, nil, tc.wantErr)
+			case tc.wantID == "":
+				fixture.expectUserByIDLookup(tc.userID, nil, nil)
+			default:
+				fixture.expectUserByIDLookup(tc.userID, &models.User{ID: tc.wantID, Email: "test@example.com"}, nil)
+			}
+
+			// WHEN
+			user, err := fixture.signInUseCase().GetUserByID(context.Background(), tc.userID)
+
+			// THEN
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, user)
+				return
+			}
+
+			require.NoError(t, err)
+			if tc.wantID == "" {
+				assert.Nil(t, user)
+				return
+			}
+			require.NotNil(t, user)
+			assert.Equal(t, tc.wantID, user.ID)
+			assert.Equal(t, "test@example.com", user.Email)
 		})
 	}
+}
+
+func (f *emailPasswordTestFixture) expectUserByIDLookup(userID string, user *models.User, err error) {
+	f.userSvc.On("GetByID", mock.Anything, userID).Return(user, err).Once()
 }

@@ -2,130 +2,205 @@ package handlers
 
 import (
 	"errors"
-	"maps"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	internaltests "github.com/Authula/authula/internal/tests"
 	"github.com/Authula/authula/models"
-	handlertests "github.com/Authula/authula/plugins/email-password/handlers/tests"
+	"github.com/Authula/authula/plugins/email-password/constants"
 	plugintests "github.com/Authula/authula/plugins/email-password/tests"
 	"github.com/Authula/authula/plugins/email-password/types"
 )
 
-func TestSignInHandler(t *testing.T) {
-	t.Parallel()
-
-	user := &models.User{ID: "user-1", Email: "user@example.com", EmailVerified: false}
-	session := &models.Session{ID: "session-1", UserID: "user-1", ExpiresAt: time.Now().Add(time.Hour)}
-	actor := &models.Actor{ID: "user-1", Type: models.ActorUser}
-	tests := []struct {
-		name            string
-		body            []byte
-		actor           *models.Actor
-		values          map[string]any
-		pluginConfig    types.EmailPasswordPluginConfig
-		prepare         func(*plugintests.MockSignInUseCase, *plugintests.MockSendEmailVerificationUseCase)
-		expectedStatus  int
-		expectedMessage string
-	}{
-		{name: "invalid_json", body: []byte("{"), expectedStatus: http.StatusUnprocessableEntity},
-		{name: "existing_session_reuse", body: internaltests.MarshalToJSON(t, types.SignInRequest{Email: "user@example.com", Password: "password123"}), actor: actor, values: map[string]any{models.ContextSessionID.String(): "session-1"}, prepare: func(m *plugintests.MockSignInUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("GetSessionByID", mock.Anything, "session-1").Return(session, nil).Once()
-			m.On("GetUserByID", mock.Anything, "user-1").Return(user, nil).Once()
-		}, expectedStatus: http.StatusOK},
-		{name: "existing_session_user_lookup_error", body: internaltests.MarshalToJSON(t, types.SignInRequest{Email: "user@example.com", Password: "password123"}), actor: actor, values: map[string]any{models.ContextSessionID.String(): "session-1"}, prepare: func(m *plugintests.MockSignInUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("GetSessionByID", mock.Anything, "session-1").Return(session, nil).Once()
-			m.On("GetUserByID", mock.Anything, "user-1").Return((*models.User)(nil), errors.New("db unavailable")).Once()
-		}, expectedStatus: http.StatusInternalServerError, expectedMessage: "failed to get user for existing session"},
-		{name: "usecase_error", body: internaltests.MarshalToJSON(t, types.SignInRequest{Email: "user@example.com", Password: "password123"}), prepare: func(m *plugintests.MockSignInUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("SignIn", mock.Anything, "user@example.com", "password123", (*string)(nil), mock.Anything, mock.Anything).Return((*types.SignInResult)(nil), errors.New("some error")).Once()
-		}, expectedStatus: http.StatusUnauthorized},
-		{name: "success", body: internaltests.MarshalToJSON(t, types.SignInRequest{Email: "user@example.com", Password: "password123"}), pluginConfig: types.EmailPasswordPluginConfig{RequireEmailVerification: true, SendEmailOnSignIn: false}, prepare: func(m *plugintests.MockSignInUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("SignIn", mock.Anything, "user@example.com", "password123", (*string)(nil), mock.Anything, mock.Anything).Return(&types.SignInResult{User: user, Session: session, SessionToken: "session-token"}, nil).Once()
-		}, expectedStatus: http.StatusOK},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			mockSignInUseCase := &plugintests.MockSignInUseCase{}
-			mockSendEmailVerificationUseCase := &plugintests.MockSendEmailVerificationUseCase{}
-			if tt.prepare != nil {
-				tt.prepare(mockSignInUseCase, mockSendEmailVerificationUseCase)
-			}
-			handler := &SignInHandler{Logger: &internaltests.MockLogger{}, Config: &models.Config{Session: models.SessionConfig{ExpiresIn: time.Hour}}, PluginConfig: tt.pluginConfig, SignInUseCase: mockSignInUseCase, SendEmailVerificationUseCase: mockSendEmailVerificationUseCase}
-			req, w, reqCtx := internaltests.NewHandlerRequestWithActor(t, http.MethodPost, "/email-password/sign-in", tt.body, tt.actor)
-			if tt.values != nil {
-				maps.Copy(reqCtx.Values, tt.values)
-			}
-			handler.Handler().ServeHTTP(w, req)
-			require.Equal(t, tt.expectedStatus, reqCtx.ResponseStatus)
-			if tt.expectedMessage != "" {
-				internaltests.AssertErrorMessage(t, reqCtx, tt.expectedStatus, tt.expectedMessage)
-			}
-			mockSignInUseCase.AssertExpectations(t)
-			mockSendEmailVerificationUseCase.AssertExpectations(t)
-		})
-	}
+type signInHandlerFixture struct {
+	handler   *SignInHandler
+	signIn    *plugintests.MockSignInUseCase
+	sendEmail *plugintests.MockSendEmailVerificationUseCase
 }
 
-func TestSignInHandler_EmailVerificationResend(t *testing.T) {
-	t.Parallel()
+func newSignInHandlerFixture(t *testing.T) *signInHandlerFixture {
+	t.Helper()
 
-	unverifiedUser := &models.User{ID: "user-1", Email: "user@example.com", EmailVerified: false}
-	session := &models.Session{ID: "session-1", UserID: "user-1", ExpiresAt: time.Now().Add(time.Hour)}
-	tests := []struct {
-		name         string
-		sendErr      error
-		expectLogErr bool
-	}{
-		{name: "resend_succeeds"},
-		{name: "resend_failure_is_logged", sendErr: errors.New("smtp unavailable"), expectLogErr: true},
+	fixture := &signInHandlerFixture{
+		signIn:    new(plugintests.MockSignInUseCase),
+		sendEmail: new(plugintests.MockSendEmailVerificationUseCase),
+	}
+	fixture.handler = &SignInHandler{
+		Logger:                       &internaltests.MockLogger{},
+		Config:                       &models.Config{Session: models.SessionConfig{ExpiresIn: time.Hour}},
+		SignInUseCase:                fixture.signIn,
+		SendEmailVerificationUseCase: fixture.sendEmail,
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	t.Cleanup(func() {
+		fixture.signIn.AssertExpectations(t)
+		fixture.sendEmail.AssertExpectations(t)
+	})
+
+	return fixture
+}
+
+func (f *signInHandlerFixture) expectSignIn(result *types.SignInResult, err error) {
+	f.signIn.On("SignIn", mock.Anything, "user@example.com", "password123", (*string)(nil), mock.Anything, mock.Anything).Return(result, err).Once()
+}
+
+func (f *signInHandlerFixture) expectGetSessionByID(sessionID string, session *models.Session, err error) {
+	f.signIn.On("GetSessionByID", mock.Anything, sessionID).Return(session, err).Once()
+}
+
+func (f *signInHandlerFixture) expectGetUserByID(userID string, user *models.User, err error) {
+	f.signIn.On("GetUserByID", mock.Anything, userID).Return(user, err).Once()
+}
+
+func TestSignInHandler_Handler(t *testing.T) {
+	t.Parallel()
+
+	errSignIn := errors.New("some error")
+	errExistingUserLookup := errors.New("db unavailable")
+
+	testCases := []struct {
+		name                 string
+		invalidJSON          bool
+		actorID              string
+		existingSessionID    string
+		existingUserErr      error
+		pluginConfig         types.EmailPasswordPluginConfig
+		emailVerified        bool
+		signInErr            error
+		wantStatus           int
+		wantMessage          string
+		wantNoSessionContext bool
+	}{
+		{
+			name:        "returns unprocessable entity for invalid json",
+			invalidJSON: true,
+			wantStatus:  http.StatusUnprocessableEntity,
+		},
+		{
+			name:              "reuses existing session",
+			actorID:           "user-1",
+			existingSessionID: "session-1",
+			wantStatus:        http.StatusOK,
+		},
+		{
+			name:              "returns internal server error when existing session user lookup fails",
+			actorID:           "user-1",
+			existingSessionID: "session-1",
+			existingUserErr:   errExistingUserLookup,
+			wantStatus:        http.StatusInternalServerError,
+			wantMessage:       "failed to get user for existing session",
+		},
+		{
+			name:                 "returns unauthorized when sign in fails",
+			signInErr:            errSignIn,
+			wantStatus:           http.StatusUnauthorized,
+			wantMessage:          errSignIn.Error(),
+			wantNoSessionContext: true,
+		},
+		{
+			name:          "signs in verified user when verification is required without resending verification email",
+			pluginConfig:  types.EmailPasswordPluginConfig{RequireEmailVerification: true, SendEmailOnSignIn: true},
+			emailVerified: true,
+			wantStatus:    http.StatusOK,
+		},
+		{
+			name:          "signs in unverified user when verification is not required without resending verification email",
+			pluginConfig:  types.EmailPasswordPluginConfig{RequireEmailVerification: false, SendEmailOnSignIn: true},
+			emailVerified: false,
+			wantStatus:    http.StatusOK,
+		},
+		{
+			name:                 "rejects unverified user when verification is required without resending verification email or creating a session",
+			pluginConfig:         types.EmailPasswordPluginConfig{RequireEmailVerification: true, SendEmailOnSignIn: true},
+			emailVerified:        false,
+			signInErr:            constants.ErrEmailNotVerified,
+			wantStatus:           http.StatusUnauthorized,
+			wantMessage:          constants.ErrEmailNotVerified.Error(),
+			wantNoSessionContext: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			signIn := &plugintests.MockSignInUseCase{}
-			signIn.On("SignIn", mock.Anything, "user@example.com", "password123", (*string)(nil), mock.Anything, mock.Anything).Return(&types.SignInResult{User: unverifiedUser, Session: session, SessionToken: "session-token"}, nil).Once()
+			// GIVEN
+			fixture := newSignInHandlerFixture(t)
+			fixture.handler.PluginConfig = tc.pluginConfig
 
-			sent := make(chan struct{})
-			send := &plugintests.MockSendEmailVerificationUseCase{}
-			send.On("Send", mock.Anything, "user-1", (*string)(nil)).Return(tt.sendErr).Run(func(mock.Arguments) { close(sent) }).Once()
+			user := &models.User{ID: "user-1", Email: "user@example.com", EmailVerified: tc.emailVerified}
+			session := &models.Session{ID: "session-1", UserID: "user-1", ExpiresAt: time.Now().Add(time.Hour)}
 
-			logged := make(chan struct{})
-			logger := &handlertests.MockLogger{}
-			if tt.expectLogErr {
-				logger.On("Error", "failed to send email", mock.Anything).Run(func(mock.Arguments) { close(logged) }).Once()
+			var body []byte
+			if tc.invalidJSON {
+				body = []byte("{")
+			} else {
+				body = internaltests.MarshalToJSON(t, types.SignInRequest{Email: "user@example.com", Password: "password123"})
 			}
 
-			handler := &SignInHandler{
-				Logger:                       logger,
-				Config:                       &models.Config{Session: models.SessionConfig{ExpiresIn: time.Hour}},
-				PluginConfig:                 types.EmailPasswordPluginConfig{RequireEmailVerification: true, SendEmailOnSignIn: true},
-				SignInUseCase:                signIn,
-				SendEmailVerificationUseCase: send,
+			var actor *models.Actor
+			if tc.actorID != "" {
+				actor = &models.Actor{ID: tc.actorID, Type: models.ActorUser}
 			}
-			body := internaltests.MarshalToJSON(t, types.SignInRequest{Email: "user@example.com", Password: "password123"})
-			req, w, reqCtx := internaltests.NewHandlerRequest(t, http.MethodPost, "/email-password/sign-in", body, nil)
 
-			handler.Handler().ServeHTTP(w, req)
-
-			handlertests.WaitForSignal(t, sent)
-			if tt.expectLogErr {
-				handlertests.WaitForSignal(t, logged)
+			switch {
+			case tc.existingSessionID != "":
+				fixture.expectGetSessionByID(tc.existingSessionID, session, nil)
+				if tc.existingUserErr != nil {
+					fixture.expectGetUserByID("user-1", nil, tc.existingUserErr)
+				} else {
+					fixture.expectGetUserByID("user-1", user, nil)
+				}
+			case tc.invalidJSON:
+			case tc.signInErr != nil:
+				fixture.expectSignIn(nil, tc.signInErr)
+			default:
+				fixture.expectSignIn(&types.SignInResult{User: user, Session: session, SessionToken: "session-token"}, nil)
 			}
-			require.Equal(t, http.StatusOK, reqCtx.ResponseStatus)
-			signIn.AssertExpectations(t)
-			send.AssertExpectations(t)
-			logger.AssertExpectations(t)
+
+			req, w, reqCtx := internaltests.NewHandlerRequestWithActor(t, http.MethodPost, "/email-password/sign-in", body, actor)
+			if tc.existingSessionID != "" {
+				reqCtx.Values[models.ContextSessionID.String()] = tc.existingSessionID
+			}
+
+			// WHEN
+			fixture.handler.Handler().ServeHTTP(w, req)
+
+			// THEN
+			require.Equal(t, tc.wantStatus, reqCtx.ResponseStatus)
+			if tc.wantMessage != "" {
+				internaltests.AssertErrorMessage(t, reqCtx, tc.wantStatus, tc.wantMessage)
+			}
+
+			fixture.sendEmail.AssertNotCalled(t, "Send", mock.Anything, "user-1", mock.Anything)
+
+			if tc.wantStatus == http.StatusOK {
+				payload := internaltests.DecodeResponseJSON[types.SignInResponse](t, reqCtx)
+				require.NotNil(t, payload.User)
+				require.NotNil(t, payload.Session)
+				assert.Equal(t, "user-1", payload.User.ID)
+				assert.Equal(t, "session-1", payload.Session.ID)
+				assert.Equal(t, tc.emailVerified, payload.User.EmailVerified)
+			}
+
+			if tc.existingSessionID == "" && tc.wantStatus == http.StatusOK {
+				assert.Equal(t, "session-1", reqCtx.Values[models.ContextSessionID.String()])
+				assert.Equal(t, "session-token", reqCtx.Values[models.ContextSessionToken.String()])
+				assert.Equal(t, true, reqCtx.Values[models.ContextAuthSuccess.String()])
+			}
+
+			if tc.wantNoSessionContext {
+				_, hasSessionID := reqCtx.Values[models.ContextSessionID.String()]
+				assert.False(t, hasSessionID)
+				_, hasSessionToken := reqCtx.Values[models.ContextSessionToken.String()]
+				assert.False(t, hasSessionToken)
+				assert.Nil(t, reqCtx.Actor)
+			}
 		})
 	}
 }
