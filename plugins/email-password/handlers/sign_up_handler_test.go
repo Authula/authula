@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -16,99 +17,260 @@ import (
 	"github.com/Authula/authula/plugins/email-password/types"
 )
 
+const (
+	signUpHandlerTestBody  = `{"name":"Jane","email":"jane@example.com","password":"password123"}`
+	signUpHandlerUserID    = "user-1"
+	signUpHandlerSessionID = "session-1"
+	signUpHandlerToken     = "session-token"
+)
+
+type signUpHandlerFixture struct {
+	handler   *SignUpHandler
+	signUp    *plugintests.MockSignUpUseCase
+	sendEmail *plugintests.MockSendEmailVerificationUseCase
+	logger    *handlertests.MockLogger
+}
+
+func newSignUpHandlerFixture(t *testing.T, pluginConfig types.EmailPasswordPluginConfig) *signUpHandlerFixture {
+	t.Helper()
+
+	fixture := &signUpHandlerFixture{
+		signUp:    &plugintests.MockSignUpUseCase{},
+		sendEmail: &plugintests.MockSendEmailVerificationUseCase{},
+		logger:    &handlertests.MockLogger{},
+	}
+	fixture.handler = &SignUpHandler{
+		Logger:                       fixture.logger,
+		Config:                       &models.Config{Session: models.SessionConfig{ExpiresIn: time.Hour}},
+		PluginConfig:                 pluginConfig,
+		SignUpUseCase:                fixture.signUp,
+		SendEmailVerificationUseCase: fixture.sendEmail,
+	}
+
+	t.Cleanup(func() {
+		fixture.signUp.AssertExpectations(t)
+		fixture.sendEmail.AssertExpectations(t)
+		fixture.logger.AssertExpectations(t)
+	})
+
+	return fixture
+}
+
+func (f *signUpHandlerFixture) expectSignUpSuccess(result *types.SignUpResult) {
+	f.signUp.On("SignUp", mock.Anything, "Jane", "jane@example.com", "password123", (*string)(nil), mock.Anything, (*string)(nil), mock.Anything, mock.Anything).
+		Return(result, nil).Once()
+}
+
+func (f *signUpHandlerFixture) expectSignUpFailure(err error) {
+	f.signUp.On("SignUp", mock.Anything, "Jane", "jane@example.com", "password123", (*string)(nil), mock.Anything, (*string)(nil), mock.Anything, mock.Anything).
+		Return((*types.SignUpResult)(nil), err).Once()
+}
+
 func TestSignUpHandler(t *testing.T) {
 	t.Parallel()
 
-	user := &models.User{ID: "user-1", Email: "user@example.com"}
-	session := &models.Session{ID: "session-1", UserID: "user-1"}
-	tests := []struct {
-		name           string
-		body           []byte
-		pluginConfig   types.EmailPasswordPluginConfig
-		prepare        func(*plugintests.MockSignUpUseCase, *plugintests.MockSendEmailVerificationUseCase)
-		expectedStatus int
+	errSignUp := errors.New("some error")
+
+	testCases := []struct {
+		name               string
+		body               string
+		pluginConfig       types.EmailPasswordPluginConfig
+		signUpErr          error
+		expectSignUpCall   bool
+		resultHasSession   bool
+		resultSessionToken string
+		wantStatus         int
+		wantSessionContext bool
+		wantMessage        string
 	}{
-		{name: "invalid_json", body: []byte("{"), expectedStatus: http.StatusUnprocessableEntity},
-		{name: "usecase_error", body: internaltests.MarshalToJSON(t, types.SignUpRequest{Name: "Jane", Email: "jane@example.com", Password: "password123"}), prepare: func(m *plugintests.MockSignUpUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("SignUp", mock.Anything, "Jane", "jane@example.com", "password123", (*string)(nil), mock.Anything, (*string)(nil), mock.Anything, mock.Anything).Return((*types.SignUpResult)(nil), errors.New("some error")).Once()
-		}, expectedStatus: http.StatusForbidden},
-		{name: "success_auto_sign_in_disabled", body: internaltests.MarshalToJSON(t, types.SignUpRequest{Name: "Jane", Email: "jane@example.com", Password: "password123"}), pluginConfig: types.EmailPasswordPluginConfig{AutoSignIn: false}, prepare: func(m *plugintests.MockSignUpUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("SignUp", mock.Anything, "Jane", "jane@example.com", "password123", (*string)(nil), mock.Anything, (*string)(nil), mock.Anything, mock.Anything).Return(&types.SignUpResult{User: user}, nil).Once()
-		}, expectedStatus: http.StatusCreated},
-		{name: "success_auto_sign_in_enabled", body: internaltests.MarshalToJSON(t, types.SignUpRequest{Name: "Jane", Email: "jane@example.com", Password: "password123"}), pluginConfig: types.EmailPasswordPluginConfig{AutoSignIn: true}, prepare: func(m *plugintests.MockSignUpUseCase, _ *plugintests.MockSendEmailVerificationUseCase) {
-			m.On("SignUp", mock.Anything, "Jane", "jane@example.com", "password123", (*string)(nil), mock.Anything, (*string)(nil), mock.Anything, mock.Anything).Return(&types.SignUpResult{User: user, Session: session, SessionToken: "session-token"}, nil).Once()
-		}, expectedStatus: http.StatusCreated},
+		{
+			name:       "rejects invalid JSON without calling the use case",
+			body:       "{",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:             "returns forbidden when the use case fails",
+			body:             signUpHandlerTestBody,
+			signUpErr:        errSignUp,
+			expectSignUpCall: true,
+			wantStatus:       http.StatusForbidden,
+			wantMessage:      errSignUp.Error(),
+		},
+		{
+			name:             "creates user without session context when the result has no session",
+			body:             signUpHandlerTestBody,
+			pluginConfig:     types.EmailPasswordPluginConfig{AutoSignIn: false},
+			expectSignUpCall: true,
+			wantStatus:       http.StatusCreated,
+		},
+		{
+			name:               "sets session context when the result has a session and token",
+			body:               signUpHandlerTestBody,
+			pluginConfig:       types.EmailPasswordPluginConfig{AutoSignIn: false},
+			expectSignUpCall:   true,
+			resultHasSession:   true,
+			resultSessionToken: signUpHandlerToken,
+			wantStatus:         http.StatusCreated,
+			wantSessionContext: true,
+		},
+		{
+			name:             "suppresses session context when auto sign in is configured but the session was not minted",
+			body:             signUpHandlerTestBody,
+			pluginConfig:     types.EmailPasswordPluginConfig{AutoSignIn: true, RequireEmailVerification: true},
+			expectSignUpCall: true,
+			wantStatus:       http.StatusCreated,
+		},
+		{
+			name:             "suppresses session context when the session token is empty",
+			body:             signUpHandlerTestBody,
+			pluginConfig:     types.EmailPasswordPluginConfig{AutoSignIn: true},
+			expectSignUpCall: true,
+			resultHasSession: true,
+			wantStatus:       http.StatusCreated,
+		},
+		{
+			name:               "sets session context when verification is required but the result carries a session",
+			body:               signUpHandlerTestBody,
+			pluginConfig:       types.EmailPasswordPluginConfig{AutoSignIn: true, RequireEmailVerification: true},
+			expectSignUpCall:   true,
+			resultHasSession:   true,
+			resultSessionToken: signUpHandlerToken,
+			wantStatus:         http.StatusCreated,
+			wantSessionContext: true,
+		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			su := &plugintests.MockSignUpUseCase{}
-			send := &plugintests.MockSendEmailVerificationUseCase{}
-			if tt.prepare != nil {
-				tt.prepare(su, send)
+			// GIVEN
+			fixture := newSignUpHandlerFixture(t, tc.pluginConfig)
+
+			if tc.expectSignUpCall {
+				result := &types.SignUpResult{
+					User: &models.User{ID: signUpHandlerUserID, Email: "jane@example.com"},
+				}
+				if tc.resultHasSession {
+					result.Session = &models.Session{ID: signUpHandlerSessionID, UserID: signUpHandlerUserID}
+				}
+				result.SessionToken = tc.resultSessionToken
+
+				if tc.signUpErr != nil {
+					fixture.expectSignUpFailure(tc.signUpErr)
+				} else {
+					fixture.expectSignUpSuccess(result)
+				}
 			}
-			handler := &SignUpHandler{Logger: &internaltests.MockLogger{}, Config: &models.Config{Session: models.SessionConfig{ExpiresIn: time.Hour}}, PluginConfig: tt.pluginConfig, SignUpUseCase: su, SendEmailVerificationUseCase: send}
-			req, w, reqCtx := internaltests.NewHandlerRequest(t, http.MethodPost, "/email-password/sign-up", tt.body, nil)
-			handler.Handler().ServeHTTP(w, req)
-			require.Equal(t, tt.expectedStatus, reqCtx.ResponseStatus)
-			su.AssertExpectations(t)
-			send.AssertExpectations(t)
+
+			req, w, reqCtx := internaltests.NewHandlerRequest(t, http.MethodPost, "/email-password/sign-up", []byte(tc.body), nil)
+
+			// WHEN
+			fixture.handler.Handler().ServeHTTP(w, req)
+
+			// THEN
+			assert.Equal(t, tc.wantStatus, reqCtx.ResponseStatus)
+
+			if tc.wantMessage != "" {
+				payload := internaltests.DecodeResponseJSON[struct {
+					Message string `json:"message"`
+				}](t, reqCtx)
+				assert.Equal(t, tc.wantMessage, payload.Message)
+				assert.Nil(t, reqCtx.Actor)
+				assert.NotContains(t, reqCtx.Values, models.ContextSessionID.String())
+				return
+			}
+			if !tc.expectSignUpCall {
+				assert.NotContains(t, reqCtx.Values, models.ContextSessionID.String())
+				return
+			}
+
+			require.NotNil(t, reqCtx.Actor)
+			assert.Equal(t, signUpHandlerUserID, reqCtx.Actor.ID)
+			assert.Equal(t, models.ActorUser, reqCtx.Actor.Type)
+
+			payload := internaltests.DecodeResponseJSON[types.SignUpResponse](t, reqCtx)
+			require.NotNil(t, payload.User)
+			assert.Equal(t, signUpHandlerUserID, payload.User.ID)
+			if tc.resultHasSession {
+				require.NotNil(t, payload.Session)
+				assert.Equal(t, signUpHandlerSessionID, payload.Session.ID)
+			} else {
+				assert.Nil(t, payload.Session)
+			}
+
+			if tc.wantSessionContext {
+				assert.Equal(t, signUpHandlerSessionID, reqCtx.Values[models.ContextSessionID.String()])
+				assert.Equal(t, signUpHandlerToken, reqCtx.Values[models.ContextSessionToken.String()])
+				assert.Equal(t, true, reqCtx.Values[models.ContextAuthSuccess.String()])
+			} else {
+				assert.NotContains(t, reqCtx.Values, models.ContextSessionID.String())
+				assert.NotContains(t, reqCtx.Values, models.ContextSessionToken.String())
+				assert.NotContains(t, reqCtx.Values, models.ContextAuthSuccess.String())
+			}
 		})
 	}
 }
 
-func TestSignUpHandler_EmailVerificationResend(t *testing.T) {
+func TestSignUpHandler_SendEmailVerificationOnSignUp(t *testing.T) {
 	t.Parallel()
 
-	user := &models.User{ID: "user-1", Email: "jane@example.com"}
-	tests := []struct {
+	errSend := errors.New("smtp unavailable")
+
+	testCases := []struct {
 		name         string
 		sendErr      error
-		expectLogErr bool
+		wantLogError bool
 	}{
-		{name: "resend_succeeds"},
-		{name: "resend_failure_is_logged", sendErr: errors.New("smtp unavailable"), expectLogErr: true},
+		{name: "sends verification email after sign up"},
+		{name: "logs error when sending verification email fails", sendErr: errSend, wantLogError: true},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			su := &plugintests.MockSignUpUseCase{}
-			su.On("SignUp", mock.Anything, "Jane", "jane@example.com", "password123", (*string)(nil), mock.Anything, (*string)(nil), mock.Anything, mock.Anything).Return(&types.SignUpResult{User: user}, nil).Once()
+			// GIVEN
+			fixture := newSignUpHandlerFixture(t, types.EmailPasswordPluginConfig{
+				RequireEmailVerification: true,
+				SendEmailOnSignUp:        true,
+				AutoSignIn:               true,
+			})
+			fixture.expectSignUpSuccess(&types.SignUpResult{
+				User: &models.User{ID: signUpHandlerUserID, Email: "jane@example.com"},
+			})
 
 			sent := make(chan struct{})
-			send := &plugintests.MockSendEmailVerificationUseCase{}
-			send.On("Send", mock.Anything, "user-1", (*string)(nil)).Return(tt.sendErr).Run(func(mock.Arguments) { close(sent) }).Once()
+			fixture.sendEmail.On("Send", mock.Anything, signUpHandlerUserID, (*string)(nil)).
+				Return(tc.sendErr).
+				Run(func(mock.Arguments) { close(sent) }).
+				Once()
 
 			logged := make(chan struct{})
-			logger := &handlertests.MockLogger{}
-			if tt.expectLogErr {
-				logger.On("Error", "failed to send email", mock.Anything).Run(func(mock.Arguments) { close(logged) }).Once()
+			if tc.wantLogError {
+				fixture.logger.On("Error", "failed to send email", mock.Anything).
+					Run(func(mock.Arguments) { close(logged) }).
+					Once()
 			}
 
-			handler := &SignUpHandler{
-				Logger:                       logger,
-				Config:                       &models.Config{Session: models.SessionConfig{ExpiresIn: time.Hour}},
-				PluginConfig:                 types.EmailPasswordPluginConfig{RequireEmailVerification: true, SendEmailOnSignUp: true},
-				SignUpUseCase:                su,
-				SendEmailVerificationUseCase: send,
-			}
 			body := internaltests.MarshalToJSON(t, types.SignUpRequest{Name: "Jane", Email: "jane@example.com", Password: "password123"})
 			req, w, reqCtx := internaltests.NewHandlerRequest(t, http.MethodPost, "/email-password/sign-up", body, nil)
 
-			handler.Handler().ServeHTTP(w, req)
+			// WHEN
+			fixture.handler.Handler().ServeHTTP(w, req)
 
+			// THEN
 			handlertests.WaitForSignal(t, sent)
-			if tt.expectLogErr {
+			if tc.wantLogError {
 				handlertests.WaitForSignal(t, logged)
 			}
-			require.Equal(t, http.StatusCreated, reqCtx.ResponseStatus)
-			su.AssertExpectations(t)
-			send.AssertExpectations(t)
-			logger.AssertExpectations(t)
+
+			assert.Equal(t, http.StatusCreated, reqCtx.ResponseStatus)
+			require.NotNil(t, reqCtx.Actor)
+			assert.Equal(t, signUpHandlerUserID, reqCtx.Actor.ID)
+			assert.NotContains(t, reqCtx.Values, models.ContextSessionID.String())
+			assert.NotContains(t, reqCtx.Values, models.ContextSessionToken.String())
+			assert.NotContains(t, reqCtx.Values, models.ContextAuthSuccess.String())
 		})
 	}
 }
