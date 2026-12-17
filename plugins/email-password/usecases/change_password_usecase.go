@@ -22,6 +22,7 @@ type changePasswordUseCase struct {
 	PluginConfig         types.EmailPasswordPluginConfig
 	UserService          rootservices.UserService
 	AccountService       rootservices.AccountService
+	SessionService       rootservices.SessionService
 	VerificationService  rootservices.VerificationService
 	TokenService         rootservices.TokenService
 	PasswordService      rootservices.PasswordService
@@ -37,6 +38,7 @@ func NewChangePasswordUseCase(
 	pluginConfig types.EmailPasswordPluginConfig,
 	userService rootservices.UserService,
 	accountService rootservices.AccountService,
+	sessionService rootservices.SessionService,
 	verificationService rootservices.VerificationService,
 	tokenService rootservices.TokenService,
 	passwordService rootservices.PasswordService,
@@ -55,6 +57,7 @@ func NewChangePasswordUseCase(
 		PluginConfig:         pluginConfig,
 		UserService:          userService,
 		AccountService:       accountService,
+		SessionService:       sessionService,
 		VerificationService:  verificationService,
 		TokenService:         tokenService,
 		PasswordService:      passwordService,
@@ -118,6 +121,15 @@ func (uc *changePasswordUseCase) ChangePassword(ctx context.Context, tokenValue 
 
 	account.Password = &hash
 	if _, err := uc.AccountService.Update(ctx, account); err != nil {
+		return err
+	}
+
+	user.EmailVerified = true
+	if _, err := uc.UserService.Update(ctx, user); err != nil {
+		return err
+	}
+
+	if err := uc.SessionService.DeleteAllByUserID(ctx, user.ID); err != nil {
 		return err
 	}
 

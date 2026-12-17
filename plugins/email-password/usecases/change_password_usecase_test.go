@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -16,358 +17,471 @@ import (
 	"github.com/Authula/authula/plugins/email-password/types"
 )
 
-func TestChangePasswordUseCase(t *testing.T) {
-	t.Parallel()
+const (
+	changePasswordTestUserID         = "user-1"
+	changePasswordTestEmail          = "test@example.com"
+	changePasswordTestToken          = "token-123"
+	changePasswordTestHashedToken    = "hashed-token"
+	changePasswordTestNewPassword    = "NewPassword1!"
+	changePasswordTestHashedPassword = "hashed-password"
+	changePasswordTestVerificationID = "verif-1"
+	changePasswordTestAccountID      = "account-1"
+)
 
-	tests := []struct {
-		name     string
-		password string
-		setup    func(*emailPasswordTestFixture)
-		assert   func(*testing.T, error)
-	}{
-		{
-			name:     "invalid length returns error",
-			password: "short",
-			setup:    func(f *emailPasswordTestFixture) {},
-			assert:   func(t *testing.T, err error) { require.ErrorIs(t, err, constants.ErrInvalidPasswordLength) },
-		},
-		{
-			name:     "verification repository reports not found",
-			password: "NewPassword1!",
-			setup: func(f *emailPasswordTestFixture) {
-				f.tokenSvc.On("Hash", "token-123").Return("hashed-token").Once()
-				f.verificationSvc.On("GetByToken", mock.Anything, "hashed-token").Return(nil, coreerrors.ErrVerificationNotFound).Once()
-			},
-			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, constants.ErrInvalidOrExpiredToken) },
-		},
-		{
-			name:     "updates password on valid token",
-			password: "NewPassword1!",
-			setup: func(f *emailPasswordTestFixture) {
-				verification := &models.Verification{ID: "verif-1", Type: models.TypePasswordResetRequest, UserID: func() *string { s := "user-1"; return &s }(), ExpiresAt: time.Now().Add(time.Hour)}
-				f.tokenSvc.On("Hash", "token-123").Return("hashed-token").Once()
-				f.verificationSvc.On("GetByToken", mock.Anything, "hashed-token").Return(verification, nil).Once()
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(&models.Account{ID: "account-1", UserID: "user-1"}, nil).Once()
-				f.passwordSvc.On("Hash", "NewPassword1!").Return("hashed-password", nil).Once()
-				f.accountSvc.On("Update", mock.Anything, mock.MatchedBy(func(a *models.Account) bool { return a.Password != nil && *a.Password == "hashed-password" })).Return(&models.Account{ID: "account-1"}, nil).Once()
-				f.verificationSvc.On("Delete", mock.Anything, "verif-1").Return(nil).Once()
-				f.mailerSvc.On("SendEmail", mock.Anything, "test@example.com", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
-				f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
-			},
-			assert: func(t *testing.T, err error) { require.NoError(t, err) },
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			if tc.setup != nil {
-				tc.setup(f)
-			}
-			password := tc.password
-			err := f.changePasswordUseCase().ChangePassword(context.Background(), "token-123", password)
-			tc.assert(t, err)
-			f.accountSvc.AssertExpectations(t)
-			f.verificationSvc.AssertExpectations(t)
-			f.tokenSvc.AssertExpectations(t)
-			f.passwordSvc.AssertExpectations(t)
-		})
-	}
-}
-
-func passwordFlowVerification() *models.Verification {
+func newTestPasswordResetVerification() *models.Verification {
 	return &models.Verification{
-		ID:        "verif-1",
+		ID:        changePasswordTestVerificationID,
 		Type:      models.TypePasswordResetRequest,
-		UserID:    new("user-1"),
+		UserID:    new(changePasswordTestUserID),
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
 }
 
-func expectPasswordFlowToken(f *emailPasswordTestFixture, verification *models.Verification, err error) {
-	f.tokenSvc.On("Hash", "token-123").Return("hashed-token").Once()
-	f.verificationSvc.On("GetByToken", mock.Anything, "hashed-token").Return(verification, err).Once()
+func newTestPasswordResetUser() *models.User {
+	return &models.User{
+		ID:            changePasswordTestUserID,
+		Email:         changePasswordTestEmail,
+		EmailVerified: false,
+	}
 }
 
-// expectPasswordFlowOwnerAndAccount prepares the user and account lookups that
-// precede the password update.
-func expectPasswordFlowOwnerAndAccount(f *emailPasswordTestFixture) {
-	f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-	f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(&models.Account{ID: "account-1", UserID: "user-1", AccountID: "test@example.com"}, nil).Once()
+func newTestPasswordResetAccount() *models.Account {
+	return &models.Account{
+		ID:        changePasswordTestAccountID,
+		UserID:    changePasswordTestUserID,
+		AccountID: changePasswordTestEmail,
+		Password:  new("old-password-hash"),
+	}
 }
 
-func TestChangePasswordUseCase_ErrorPaths(t *testing.T) {
+func (f *emailPasswordTestFixture) changePasswordUseCaseWithLogger(logger models.Logger) ChangePasswordUseCase {
+	return NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.sessionSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
+}
+
+func (f *emailPasswordTestFixture) expectResetTokenLookup(verification *models.Verification, err error) {
+	f.tokenSvc.On("Hash", changePasswordTestToken).Return(changePasswordTestHashedToken).Once()
+	f.verificationSvc.On("GetByToken", mock.Anything, changePasswordTestHashedToken).Return(verification, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetUserLookup(user *models.User, err error) {
+	f.userSvc.On("GetByID", mock.Anything, changePasswordTestUserID).Return(user, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetAccountLookup(account *models.Account, err error) {
+	f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, changePasswordTestUserID, models.AuthProviderEmail.String()).Return(account, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetPasswordHash(hashedPassword string, err error) {
+	f.passwordSvc.On("Hash", changePasswordTestNewPassword).Return(hashedPassword, err).Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetAccountPasswordUpdate(err error) {
+	var updated *models.Account
+	if err == nil {
+		updated = newTestPasswordResetAccount()
+		updated.Password = new(changePasswordTestHashedPassword)
+	}
+	f.accountSvc.On("Update", mock.Anything, mock.MatchedBy(func(a *models.Account) bool {
+		return a.ID == changePasswordTestAccountID && a.Password != nil && *a.Password == changePasswordTestHashedPassword
+	})).
+		Run(func(args mock.Arguments) {
+			f.callOrder = append(f.callOrder, "account.update")
+			f.capturedUpdatedAccount = args.Get(1).(*models.Account)
+		}).
+		Return(updated, err).
+		Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetUserVerifiedUpdate(err error) {
+	var updated *models.User
+	if err == nil {
+		updated = newTestPasswordResetUser()
+		updated.EmailVerified = true
+	}
+	f.userSvc.On("Update", mock.Anything, mock.MatchedBy(func(u *models.User) bool {
+		return u.ID == changePasswordTestUserID && u.EmailVerified
+	})).
+		Run(func(args mock.Arguments) {
+			f.callOrder = append(f.callOrder, "user.update")
+			f.capturedUpdatedUser = args.Get(1).(*models.User)
+		}).
+		Return(updated, err).
+		Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetSessionsRevoked(err error) {
+	f.sessionSvc.On("DeleteAllByUserID", mock.Anything, changePasswordTestUserID).
+		Run(func(mock.Arguments) {
+			f.callOrder = append(f.callOrder, "session.deleteAllByUserID")
+		}).
+		Return(err).
+		Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetTokenDeleted(err error) {
+	f.verificationSvc.On("Delete", mock.Anything, changePasswordTestVerificationID).
+		Run(func(mock.Arguments) {
+			f.callOrder = append(f.callOrder, "verification.delete")
+		}).
+		Return(err).
+		Once()
+}
+
+func (f *emailPasswordTestFixture) expectResetLookups() {
+	f.expectResetTokenLookup(newTestPasswordResetVerification(), nil)
+	f.expectResetUserLookup(newTestPasswordResetUser(), nil)
+	f.expectResetAccountLookup(newTestPasswordResetAccount(), nil)
+}
+
+func (f *emailPasswordTestFixture) expectChangedPasswordNotificationsMaybe() {
+	f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+	f.mailerSvc.On("SendEmail", mock.Anything, changePasswordTestEmail, "Your password has been changed", mock.Anything, mock.Anything).Return(nil).Maybe()
+}
+
+func (f *emailPasswordTestFixture) expectSuccessfulPasswordReset() {
+	f.expectResetLookups()
+	f.expectResetPasswordHash(changePasswordTestHashedPassword, nil)
+	f.expectResetAccountPasswordUpdate(nil)
+	f.expectResetUserVerifiedUpdate(nil)
+	f.expectResetSessionsRevoked(nil)
+	f.expectResetTokenDeleted(nil)
+	f.expectChangedPasswordNotificationsMaybe()
+}
+
+func TestChangePasswordUseCase_ChangePassword_InvalidLength(t *testing.T) {
 	t.Parallel()
 
-	expiredVerification := func() *models.Verification {
-		verification := passwordFlowVerification()
-		verification.ExpiresAt = time.Now().Add(-time.Hour)
-		return verification
-	}
-	wrongTypeVerification := func() *models.Verification {
-		verification := passwordFlowVerification()
-		verification.Type = models.TypeEmailResetRequest
-		return verification
+	testCases := []struct {
+		name     string
+		password string
+		wantErr  error
+	}{
+		{name: "rejects password shorter than minimum length", password: "short", wantErr: constants.ErrInvalidPasswordLength},
+		{name: "rejects password longer than maximum length", password: strings.Repeat("a", 129), wantErr: constants.ErrInvalidPasswordLength},
 	}
 
-	tests := []struct {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// GIVEN
+			fixture := newEmailPasswordTestFixtureWithCleanup(t)
+
+			// WHEN
+			err := fixture.changePasswordUseCase().ChangePassword(context.Background(), changePasswordTestToken, tc.password)
+
+			// THEN
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestChangePasswordUseCase_ChangePassword_TokenVerification(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
 		name      string
-		setup     func(*emailPasswordTestFixture)
-		expectErr error
+		lookupErr error
+		expired   bool
+		wrongType bool
+		missing   bool
+		wantErr   error
 	}{
-		{
-			name: "unexpected token lookup error is returned",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, nil, errPasswordFlowBackend)
-			},
-			expectErr: errPasswordFlowBackend,
-		},
-		{
-			name: "missing verification is rejected",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, nil, nil)
-			},
-			expectErr: constants.ErrInvalidOrExpiredToken,
-		},
-		{
-			name: "expired verification is rejected",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, expiredVerification(), nil)
-			},
-			expectErr: constants.ErrInvalidOrExpiredToken,
-		},
-		{
-			name: "wrong verification type is rejected",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, wrongTypeVerification(), nil)
-			},
-			expectErr: constants.ErrInvalidOrExpiredToken,
-		},
-		{
-			name: "user lookup error is returned",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(nil, errPasswordFlowBackend).Once()
-			},
-			expectErr: errPasswordFlowBackend,
-		},
-		{
-			name: "missing user is rejected",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(nil, nil).Once()
-			},
-			expectErr: constants.ErrUserNotFound,
-		},
-		{
-			name: "account lookup error is returned",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, errPasswordFlowBackend).Once()
-			},
-			expectErr: errPasswordFlowBackend,
-		},
-		{
-			name: "missing account is rejected",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, nil).Once()
-			},
-			expectErr: constants.ErrAccountNotFound,
-		},
-		{
-			name: "password hash error is returned",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				expectPasswordFlowOwnerAndAccount(f)
-				f.passwordSvc.On("Hash", "NewPassword1!").Return("", errPasswordFlowBackend).Once()
-			},
-			expectErr: errPasswordFlowBackend,
-		},
-		{
-			name: "account update error is returned",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				expectPasswordFlowOwnerAndAccount(f)
-				f.passwordSvc.On("Hash", "NewPassword1!").Return("hashed-password", nil).Once()
-				f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(nil, errPasswordFlowBackend).Once()
-			},
-			expectErr: errPasswordFlowBackend,
-		},
-		{
-			name: "verification delete error is returned",
-			setup: func(f *emailPasswordTestFixture) {
-				expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-				expectPasswordFlowOwnerAndAccount(f)
-				f.passwordSvc.On("Hash", "NewPassword1!").Return("hashed-password", nil).Once()
-				f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "account-1"}, nil).Once()
-				f.verificationSvc.On("Delete", mock.Anything, "verif-1").Return(errPasswordFlowBackend).Once()
-			},
-			expectErr: errPasswordFlowBackend,
-		},
+		{name: "rejects token when verification not found", lookupErr: coreerrors.ErrVerificationNotFound, wantErr: constants.ErrInvalidOrExpiredToken},
+		{name: "returns unexpected token lookup error", lookupErr: errPasswordFlowBackend, wantErr: errPasswordFlowBackend},
+		{name: "rejects missing verification", missing: true, wantErr: constants.ErrInvalidOrExpiredToken},
+		{name: "rejects expired verification", expired: true, wantErr: constants.ErrInvalidOrExpiredToken},
+		{name: "rejects verification of wrong type", wrongType: true, wantErr: constants.ErrInvalidOrExpiredToken},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			tt.setup(f)
-
-			err := f.changePasswordUseCase().ChangePassword(context.Background(), "token-123", "NewPassword1!")
-
-			require.ErrorIs(t, err, tt.expectErr)
-			f.userSvc.AssertExpectations(t)
-			f.accountSvc.AssertExpectations(t)
-			f.verificationSvc.AssertExpectations(t)
-			f.tokenSvc.AssertExpectations(t)
-			f.passwordSvc.AssertExpectations(t)
-		})
-	}
-}
-
-func TestChangePasswordUseCase_CallbackPaths(t *testing.T) {
-	t.Parallel()
-
-	expectCommit := func(f *emailPasswordTestFixture) {
-		expectPasswordFlowToken(f, passwordFlowVerification(), nil)
-		expectPasswordFlowOwnerAndAccount(f)
-		f.passwordSvc.On("Hash", "NewPassword1!").Return("hashed-password", nil).Once()
-		f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "account-1"}, nil).Once()
-		f.verificationSvc.On("Delete", mock.Anything, "verif-1").Return(nil).Once()
-	}
-
-	tests := []struct {
-		name   string
-		setup  func(*emailPasswordTestFixture, *passwordFlowLogger, chan struct{})
-		assert func(*testing.T, *emailPasswordTestFixture, *passwordFlowLogger, <-chan struct{})
-	}{
-		{
-			name: "successful callback skips the mailer",
-			setup: func(f *emailPasswordTestFixture, _ *passwordFlowLogger, _ chan struct{}) {
-				expectCommit(f)
-				f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
-				f.pluginConfig.SendChangedPasswordEmail = func(types.SendChangedPasswordEmailParams, *models.RequestContext) error {
-					return nil
-				}
-			},
-			assert: func(t *testing.T, f *emailPasswordTestFixture, _ *passwordFlowLogger, _ <-chan struct{}) {
-				f.mailerSvc.AssertNumberOfCalls(t, "SendEmail", 0)
-			},
-		},
-		{
-			name: "callback failure is logged and falls back to the mailer",
-			setup: func(f *emailPasswordTestFixture, _ *passwordFlowLogger, sent chan struct{}) {
-				expectCommit(f)
-				f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
-				f.pluginConfig.SendChangedPasswordEmail = func(types.SendChangedPasswordEmailParams, *models.RequestContext) error {
-					return errPasswordFlowBackend
-				}
-				f.mailerSvc.On("SendEmail", mock.Anything, "test@example.com", "Your password has been changed", mock.Anything, mock.Anything).
-					Run(func(mock.Arguments) { close(sent) }).
-					Return(nil).Once()
-			},
-			assert: func(t *testing.T, f *emailPasswordTestFixture, logger *passwordFlowLogger, sent <-chan struct{}) {
-				waitForPasswordFlowSignal(t, sent, "changed password email")
-				require.Contains(t, strings.Join(logger.messages(), "\n"), "failed to send changed password email via plugin callback")
-				f.mailerSvc.AssertExpectations(t)
-			},
-		},
-		{
-			name: "background send failure is logged",
-			setup: func(f *emailPasswordTestFixture, _ *passwordFlowLogger, _ chan struct{}) {
-				expectCommit(f)
-				f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
-				f.mailerSvc.On("SendEmail", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errPasswordFlowBackend).Once()
-			},
-			assert: func(t *testing.T, f *emailPasswordTestFixture, logger *passwordFlowLogger, _ <-chan struct{}) {
-				waitForPasswordFlowSignal(t, logger.done, "background send error")
-				require.Contains(t, strings.Join(logger.messages(), "\n"), "failed to send changed password email via built-in email service")
-				f.mailerSvc.AssertExpectations(t)
-			},
-		},
-	}
-
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newEmailPasswordTestFixture()
-			logger := newPasswordFlowLogger()
-			sent := make(chan struct{}, 1)
-			tc.setup(f, logger, sent)
+			// GIVEN
+			fixture := newEmailPasswordTestFixtureWithCleanup(t)
+			var verification *models.Verification
+			switch {
+			case tc.missing:
+				verification = nil
+			case tc.expired:
+				verification = newTestPasswordResetVerification()
+				verification.ExpiresAt = time.Now().Add(-time.Hour)
+			case tc.wrongType:
+				verification = newTestPasswordResetVerification()
+				verification.Type = models.TypeEmailResetRequest
+			default:
+				verification = newTestPasswordResetVerification()
+			}
+			fixture.expectResetTokenLookup(verification, tc.lookupErr)
 
-			uc := NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
-			err := uc.ChangePassword(context.Background(), "token-123", "NewPassword1!")
+			// WHEN
+			err := fixture.changePasswordUseCase().ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
 
-			require.NoError(t, err)
-			tc.assert(t, f, logger, sent)
-			f.userSvc.AssertExpectations(t)
-			f.accountSvc.AssertExpectations(t)
-			f.verificationSvc.AssertExpectations(t)
-			f.tokenSvc.AssertExpectations(t)
-			f.passwordSvc.AssertExpectations(t)
+			// THEN
+			require.ErrorIs(t, err, tc.wantErr)
+			fixture.userSvc.AssertNotCalled(t, "GetByID", mock.Anything, mock.Anything)
+			fixture.verificationSvc.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 		})
 	}
 }
 
-func TestChangePasswordUseCase_SendChangedPasswordEmail(t *testing.T) {
+func TestChangePasswordUseCase_ChangePassword_LookupAndHashErrors(t *testing.T) {
 	t.Parallel()
 
-	const (
-		userEmail = "test@example.com"
-		subject   = "Your password has been changed"
-	)
-
-	tests := []struct {
+	testCases := []struct {
 		name    string
-		setup   func(*emailPasswordTestFixture)
-		wantErr string
-		wantLog string
+		stage   string
+		wantErr error
 	}{
-		{
-			name: "renders the template and sends it",
-			setup: func(f *emailPasswordTestFixture) {
-				f.mailerSvc.On("SendEmail", mock.Anything, userEmail, subject, mock.Anything, mock.Anything).Return(nil).Once()
-			},
-		},
-		{
-			name: "render failure is logged and returned",
-			setup: func(f *emailPasswordTestFixture) {
-				// A manager without registered templates forces the render path to fail.
-				f.tmplMgr = emailtmpl.NewManager()
-			},
-			wantErr: "not found",
-			wantLog: "failed to render password changed template",
-		},
+		{name: "returns user lookup error", stage: "user-error", wantErr: errPasswordFlowBackend},
+		{name: "rejects missing user", stage: "missing-user", wantErr: constants.ErrUserNotFound},
+		{name: "returns account lookup error", stage: "account-error", wantErr: errPasswordFlowBackend},
+		{name: "rejects missing account", stage: "missing-account", wantErr: constants.ErrAccountNotFound},
+		{name: "returns password hash error", stage: "hash-error", wantErr: errPasswordFlowBackend},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newEmailPasswordTestFixture()
-			logger := newPasswordFlowLogger()
-			tc.setup(f)
-
-			uc := NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor).(*changePasswordUseCase)
-			err := uc.sendChangedPasswordEmail(context.Background(), &models.User{ID: "user-1", Email: userEmail})
-
-			if tc.wantErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, tc.wantErr)
+			// GIVEN
+			fixture := newEmailPasswordTestFixtureWithCleanup(t)
+			fixture.expectResetTokenLookup(newTestPasswordResetVerification(), nil)
+			switch tc.stage {
+			case "user-error":
+				fixture.expectResetUserLookup(nil, errPasswordFlowBackend)
+			case "missing-user":
+				fixture.expectResetUserLookup(nil, nil)
+			case "account-error":
+				fixture.expectResetUserLookup(newTestPasswordResetUser(), nil)
+				fixture.expectResetAccountLookup(nil, errPasswordFlowBackend)
+			case "missing-account":
+				fixture.expectResetUserLookup(newTestPasswordResetUser(), nil)
+				fixture.expectResetAccountLookup(nil, nil)
+			case "hash-error":
+				fixture.expectResetUserLookup(newTestPasswordResetUser(), nil)
+				fixture.expectResetAccountLookup(newTestPasswordResetAccount(), nil)
+				fixture.expectResetPasswordHash("", errPasswordFlowBackend)
 			}
-			if tc.wantLog != "" {
-				require.Contains(t, strings.Join(logger.messages(), "\n"), tc.wantLog)
+
+			// WHEN
+			err := fixture.changePasswordUseCase().ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
+
+			// THEN
+			require.ErrorIs(t, err, tc.wantErr)
+			fixture.verificationSvc.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+			fixture.sessionSvc.AssertNotCalled(t, "DeleteAllByUserID", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestChangePasswordUseCase_ChangePassword_DownstreamFailures(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		failStage string
+		wantErr   error
+	}{
+		{name: "account update failure stops before user update and token delete", failStage: "account-update", wantErr: errPasswordFlowBackend},
+		{name: "user update failure stops before session revoke and token delete", failStage: "user-update", wantErr: errPasswordFlowBackend},
+		{name: "session revoke failure leaves reset token valid for retry", failStage: "session-revoke", wantErr: errPasswordFlowBackend},
+		{name: "verification delete failure is returned", failStage: "token-delete", wantErr: errPasswordFlowBackend},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// GIVEN
+			fixture := newEmailPasswordTestFixtureWithCleanup(t)
+			fixture.expectResetLookups()
+			fixture.expectResetPasswordHash(changePasswordTestHashedPassword, nil)
+			switch tc.failStage {
+			case "account-update":
+				fixture.expectResetAccountPasswordUpdate(errPasswordFlowBackend)
+			case "user-update":
+				fixture.expectResetAccountPasswordUpdate(nil)
+				fixture.expectResetUserVerifiedUpdate(errPasswordFlowBackend)
+			case "session-revoke":
+				fixture.expectResetAccountPasswordUpdate(nil)
+				fixture.expectResetUserVerifiedUpdate(nil)
+				fixture.expectResetSessionsRevoked(errPasswordFlowBackend)
+			case "token-delete":
+				fixture.expectResetAccountPasswordUpdate(nil)
+				fixture.expectResetUserVerifiedUpdate(nil)
+				fixture.expectResetSessionsRevoked(nil)
+				fixture.expectResetTokenDeleted(errPasswordFlowBackend)
 			}
-			f.mailerSvc.AssertExpectations(t)
-			if tc.wantErr != "" {
-				f.mailerSvc.AssertNumberOfCalls(t, "SendEmail", 0)
+
+			// WHEN
+			err := fixture.changePasswordUseCase().ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
+
+			// THEN
+			require.ErrorIs(t, err, tc.wantErr)
+			if tc.failStage == "account-update" {
+				fixture.userSvc.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
+				fixture.sessionSvc.AssertNotCalled(t, "DeleteAllByUserID", mock.Anything, mock.Anything)
+				fixture.verificationSvc.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+			}
+			if tc.failStage == "user-update" {
+				require.NotNil(t, fixture.capturedUpdatedAccount)
+				assert.Equal(t, changePasswordTestHashedPassword, *fixture.capturedUpdatedAccount.Password)
+				fixture.sessionSvc.AssertNotCalled(t, "DeleteAllByUserID", mock.Anything, mock.Anything)
+				fixture.verificationSvc.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+			}
+			if tc.failStage == "session-revoke" {
+				require.NotNil(t, fixture.capturedUpdatedAccount)
+				assert.Equal(t, changePasswordTestHashedPassword, *fixture.capturedUpdatedAccount.Password)
+				require.NotNil(t, fixture.capturedUpdatedUser)
+				assert.True(t, fixture.capturedUpdatedUser.EmailVerified)
+				fixture.verificationSvc.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+			}
+			if tc.failStage == "token-delete" {
+				assert.Equal(t, []string{"account.update", "user.update", "session.deleteAllByUserID", "verification.delete"}, fixture.callOrder)
 			}
 		})
 	}
+}
+
+func TestChangePasswordUseCase_ChangePassword_Success(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	fixture := newEmailPasswordTestFixtureWithCleanup(t)
+	fixture.expectSuccessfulPasswordReset()
+
+	// WHEN
+	err := fixture.changePasswordUseCase().ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
+
+	// THEN
+	require.NoError(t, err)
+	require.NotNil(t, fixture.capturedUpdatedAccount)
+	assert.Equal(t, changePasswordTestAccountID, fixture.capturedUpdatedAccount.ID)
+	assert.Equal(t, changePasswordTestHashedPassword, *fixture.capturedUpdatedAccount.Password)
+	require.NotNil(t, fixture.capturedUpdatedUser)
+	assert.Equal(t, changePasswordTestUserID, fixture.capturedUpdatedUser.ID)
+	assert.True(t, fixture.capturedUpdatedUser.EmailVerified)
+	assert.Equal(t, []string{"account.update", "user.update", "session.deleteAllByUserID", "verification.delete"}, fixture.callOrder)
+}
+
+func TestChangePasswordUseCase_ChangePassword_CallbackSuccessSkipsMailer(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	fixture := newEmailPasswordTestFixtureWithCleanup(t)
+	var callbackEmail string
+	var callbackVerified bool
+	fixture.pluginConfig.SendChangedPasswordEmail = func(params types.SendChangedPasswordEmailParams, _ *models.RequestContext) error {
+		callbackEmail = params.User.Email
+		callbackVerified = params.User.EmailVerified
+		return nil
+	}
+	fixture.expectResetLookups()
+	fixture.expectResetPasswordHash(changePasswordTestHashedPassword, nil)
+	fixture.expectResetAccountPasswordUpdate(nil)
+	fixture.expectResetUserVerifiedUpdate(nil)
+	fixture.expectResetSessionsRevoked(nil)
+	fixture.expectResetTokenDeleted(nil)
+	fixture.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+
+	// WHEN
+	err := fixture.changePasswordUseCase().ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
+
+	// THEN
+	require.NoError(t, err)
+	assert.Equal(t, changePasswordTestEmail, callbackEmail)
+	assert.True(t, callbackVerified)
+	fixture.mailerSvc.AssertNumberOfCalls(t, "SendEmail", 0)
+}
+
+func TestChangePasswordUseCase_ChangePassword_CallbackFailureFallsBackToMailer(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	fixture := newEmailPasswordTestFixtureWithCleanup(t)
+	logger := newPasswordFlowLogger()
+	sent := make(chan struct{}, 1)
+	fixture.pluginConfig.SendChangedPasswordEmail = func(types.SendChangedPasswordEmailParams, *models.RequestContext) error {
+		return errPasswordFlowBackend
+	}
+	fixture.expectResetLookups()
+	fixture.expectResetPasswordHash(changePasswordTestHashedPassword, nil)
+	fixture.expectResetAccountPasswordUpdate(nil)
+	fixture.expectResetUserVerifiedUpdate(nil)
+	fixture.expectResetSessionsRevoked(nil)
+	fixture.expectResetTokenDeleted(nil)
+	fixture.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+	fixture.mailerSvc.On("SendEmail", mock.Anything, changePasswordTestEmail, "Your password has been changed", mock.Anything, mock.Anything).
+		Run(func(mock.Arguments) { close(sent) }).
+		Return(nil).
+		Once()
+
+	// WHEN
+	err := fixture.changePasswordUseCaseWithLogger(logger).ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
+
+	// THEN
+	require.NoError(t, err)
+	waitForPasswordFlowSignal(t, sent, "changed password email")
+	assert.Contains(t, strings.Join(logger.messages(), "\n"), "failed to send changed password email via plugin callback")
+}
+
+func TestChangePasswordUseCase_ChangePassword_BackgroundMailerFailureIsLogged(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	fixture := newEmailPasswordTestFixtureWithCleanup(t)
+	logger := newPasswordFlowLogger()
+	fixture.expectResetLookups()
+	fixture.expectResetPasswordHash(changePasswordTestHashedPassword, nil)
+	fixture.expectResetAccountPasswordUpdate(nil)
+	fixture.expectResetUserVerifiedUpdate(nil)
+	fixture.expectResetSessionsRevoked(nil)
+	fixture.expectResetTokenDeleted(nil)
+	fixture.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+	fixture.mailerSvc.On("SendEmail", mock.Anything, changePasswordTestEmail, "Your password has been changed", mock.Anything, mock.Anything).
+		Return(errPasswordFlowBackend).
+		Once()
+
+	// WHEN
+	err := fixture.changePasswordUseCaseWithLogger(logger).ChangePassword(context.Background(), changePasswordTestToken, changePasswordTestNewPassword)
+
+	// THEN
+	require.NoError(t, err)
+	waitForPasswordFlowSignal(t, logger.done, "background send error")
+	assert.Contains(t, strings.Join(logger.messages(), "\n"), "failed to send changed password email via built-in email service")
+}
+
+func TestChangePasswordUseCase_SendChangedPasswordEmail_Success(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	fixture := newEmailPasswordTestFixtureWithCleanup(t)
+	fixture.mailerSvc.On("SendEmail", mock.Anything, changePasswordTestEmail, "Your password has been changed", mock.Anything, mock.Anything).Return(nil).Once()
+	uc := fixture.changePasswordUseCaseWithLogger(fixture.logger).(*changePasswordUseCase)
+
+	// WHEN
+	err := uc.sendChangedPasswordEmail(context.Background(), &models.User{ID: changePasswordTestUserID, Email: changePasswordTestEmail})
+
+	// THEN
+	require.NoError(t, err)
+}
+
+func TestChangePasswordUseCase_SendChangedPasswordEmail_RenderFailure(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	fixture := newEmailPasswordTestFixtureWithCleanup(t)
+	logger := newPasswordFlowLogger()
+	fixture.tmplMgr = emailtmpl.NewManager()
+	uc := fixture.changePasswordUseCaseWithLogger(logger).(*changePasswordUseCase)
+
+	// WHEN
+	err := uc.sendChangedPasswordEmail(context.Background(), &models.User{ID: changePasswordTestUserID, Email: changePasswordTestEmail})
+
+	// THEN
+	require.ErrorContains(t, err, "not found")
+	assert.Contains(t, strings.Join(logger.messages(), "\n"), "failed to render password changed template")
+	fixture.mailerSvc.AssertNumberOfCalls(t, "SendEmail", 0)
 }
