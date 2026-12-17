@@ -9,6 +9,7 @@ import (
 	emailconstants "github.com/Authula/authula/core/email/constants"
 	emailtmpl "github.com/Authula/authula/core/email/template"
 	"github.com/Authula/authula/models"
+	magicconstants "github.com/Authula/authula/plugins/magic-link/constants"
 	"github.com/Authula/authula/plugins/magic-link/types"
 	rootservices "github.com/Authula/authula/services"
 	"github.com/Authula/authula/util"
@@ -60,6 +61,14 @@ func (uc *SignInUseCaseImpl) SignIn(
 		_, err = uc.AccountService.Create(ctx, existingUser.ID, email, models.AuthProviderMagicLink.String(), nil)
 		if err != nil {
 			return nil, err
+		}
+	} else {
+		hasPassword, err := hasPasswordCredential(ctx, uc.AccountService, existingUser.ID)
+		if err != nil {
+			return nil, err
+		}
+		if hasPassword {
+			return nil, magicconstants.ErrAccountHasPasswordCredential
 		}
 	}
 

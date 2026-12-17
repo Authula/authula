@@ -7,6 +7,7 @@ import (
 
 	coreerrors "github.com/Authula/authula/core/errors"
 	"github.com/Authula/authula/models"
+	magicconstants "github.com/Authula/authula/plugins/magic-link/constants"
 	"github.com/Authula/authula/plugins/magic-link/types"
 	rootservices "github.com/Authula/authula/services"
 )
@@ -16,6 +17,7 @@ type VerifyUseCaseImpl struct {
 	PluginConfig        *types.MagicLinkPluginConfig
 	Logger              models.Logger
 	UserService         rootservices.UserService
+	AccountService      rootservices.AccountService
 	VerificationService rootservices.VerificationService
 	TokenService        rootservices.TokenService
 }
@@ -50,6 +52,14 @@ func (uc *VerifyUseCaseImpl) Verify(
 
 	if user == nil {
 		return "", fmt.Errorf("user not found")
+	}
+
+	hasPassword, err := hasPasswordCredential(ctx, uc.AccountService, user.ID)
+	if err != nil {
+		return "", err
+	}
+	if hasPassword {
+		return "", magicconstants.ErrAccountHasPasswordCredential
 	}
 
 	if !user.EmailVerified {

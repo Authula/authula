@@ -61,6 +61,7 @@ func BuildUseCases(p *MagicLinkPlugin) *usecases.UseCases {
 			PluginConfig:        p.pluginConfig,
 			Logger:              p.logger,
 			UserService:         p.userService,
+			AccountService:      p.accountService,
 			VerificationService: p.verificationService,
 			TokenService:        p.tokenService,
 		},
