@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -14,105 +14,95 @@ import (
 	"github.com/Authula/authula/plugins/email-password/types"
 )
 
-func TestChangePasswordUseCaseHooks(t *testing.T) {
+var (
+	errChangePasswordBeforeHookRejected = errors.New("password in history")
+	errChangePasswordAfterHookRejected  = errors.New("after hook rejected")
+)
+
+func TestChangePasswordUseCase_ChangePassword_Hooks(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name   string
-		setup  func(*emailPasswordTestFixture)
-		assert func(*testing.T, error)
+	testCases := []struct {
+		name                string
+		withBeforeHook      bool
+		withAfterHook       bool
+		beforeHookErr       error
+		afterHookErr        error
+		wantErr             error
+		wantBeforeCallCount int
+		wantAfterCallCount  int
 	}{
-		{
-			name: "before change password hook fires with new password",
-			setup: func(f *emailPasswordTestFixture) {
-				f.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
-					PasswordChange: &types.PasswordChangeServiceHooksConfig{
-						BeforeChangePassword: func(ctx context.Context, user *models.User, newPassword string) error {
-							require.Equal(t, "newpassword123", newPassword)
-							require.Equal(t, "user-1", user.ID)
-							return nil
-						},
-					},
-				}, f.logger, nil, nil)
-				f.tokenSvc.On("Hash", mock.Anything).Return("hashed-token", nil)
-				f.verificationSvc.On("GetByToken", mock.Anything, "hashed-token").Return(&models.Verification{
-					ID: "ver-1", UserID: new("user-1"), Type: models.TypePasswordResetRequest, ExpiresAt: time.Now().Add(time.Hour), Identifier: "test@example.com",
-				}, nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil)
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("oldhash")}, nil)
-				f.passwordSvc.On("Hash", mock.Anything).Return("newhash", nil)
-				f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("newhash")}, nil)
-				f.verificationSvc.On("Delete", mock.Anything, "ver-1").Return(nil)
-				f.eventBus.On("Publish", mock.Anything).Return(nil)
-				f.mailerSvc.On("SendEmail", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
-			},
-			assert: func(t *testing.T, err error) {
-				require.NoError(t, err)
-			},
-		},
-		{
-			name: "before change password hook rejects",
-			setup: func(f *emailPasswordTestFixture) {
-				f.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
-					PasswordChange: &types.PasswordChangeServiceHooksConfig{
-						BeforeChangePassword: func(ctx context.Context, user *models.User, newPassword string) error {
-							return errors.New("password in history")
-						},
-					},
-				}, f.logger, nil, nil)
-				f.tokenSvc.On("Hash", mock.Anything).Return("hashed-token", nil)
-				f.verificationSvc.On("GetByToken", mock.Anything, "hashed-token").Return(&models.Verification{
-					ID: "ver-1", UserID: new("user-1"), Type: models.TypePasswordResetRequest, ExpiresAt: time.Now().Add(time.Hour), Identifier: "test@example.com",
-				}, nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil)
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("oldhash")}, nil)
-			},
-			assert: func(t *testing.T, err error) {
-				require.Error(t, err)
-				require.Equal(t, "password in history", err.Error())
-			},
-		},
-		{
-			name: "after change password hook fires",
-			setup: func(f *emailPasswordTestFixture) {
-				f.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
-					PasswordChange: &types.PasswordChangeServiceHooksConfig{
-						AfterChangePassword: func(ctx context.Context, user *models.User) error {
-							require.Equal(t, "user-1", user.ID)
-							return nil
-						},
-					},
-				}, f.logger, nil, nil)
-				f.tokenSvc.On("Hash", mock.Anything).Return("hashed-token", nil)
-				f.verificationSvc.On("GetByToken", mock.Anything, "hashed-token").Return(&models.Verification{
-					ID: "ver-1", UserID: new("user-1"), Type: models.TypePasswordResetRequest, ExpiresAt: time.Now().Add(time.Hour), Identifier: "test@example.com",
-				}, nil)
-				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil)
-				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("oldhash")}, nil)
-				f.passwordSvc.On("Hash", mock.Anything).Return("newhash", nil)
-				f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("newhash")}, nil)
-				f.verificationSvc.On("Delete", mock.Anything, "ver-1").Return(nil)
-				f.eventBus.On("Publish", mock.Anything).Return(nil)
-				f.mailerSvc.On("SendEmail", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
-			},
-			assert: func(t *testing.T, err error) {
-				require.NoError(t, err)
-			},
-		},
+		{name: "before hook fires with new password and allows the change", withBeforeHook: true, wantBeforeCallCount: 1},
+		{name: "before hook rejects the change", withBeforeHook: true, withAfterHook: true, beforeHookErr: errChangePasswordBeforeHookRejected, wantErr: errChangePasswordBeforeHookRejected, wantBeforeCallCount: 1},
+		{name: "after hook fires and sees the verified user", withAfterHook: true, wantAfterCallCount: 1},
+		{name: "after hook rejection is logged and does not fail the change", withAfterHook: true, afterHookErr: errChangePasswordAfterHookRejected, wantAfterCallCount: 1},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			tc.setup(f)
-			err := f.changePasswordUseCase().ChangePassword(testRequestContext(), "token-123", "newpassword123")
-			tc.assert(t, err)
-			f.tokenSvc.AssertExpectations(t)
-			f.verificationSvc.AssertExpectations(t)
-			f.userSvc.AssertExpectations(t)
-			f.accountSvc.AssertExpectations(t)
-			f.passwordSvc.AssertExpectations(t)
+
+			// GIVEN
+			fixture := newEmailPasswordTestFixtureWithCleanup(t)
+			hooksConfig := &types.PasswordChangeServiceHooksConfig{}
+			if tc.withBeforeHook {
+				hooksConfig.BeforeChangePassword = func(_ context.Context, user *models.User, newPassword string) error {
+					fixture.hookBeforeCallCount++
+					fixture.hookBeforeUserID = user.ID
+					fixture.hookBeforePassword = newPassword
+					return tc.beforeHookErr
+				}
+			}
+			if tc.withAfterHook {
+				hooksConfig.AfterChangePassword = func(_ context.Context, user *models.User) error {
+					fixture.hookAfterCallCount++
+					fixture.hookAfterUserID = user.ID
+					fixture.hookAfterVerified = user.EmailVerified
+					return tc.afterHookErr
+				}
+			}
+			fixture.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
+				PasswordChange: hooksConfig,
+			}, fixture.logger, nil, nil)
+			fixture.expectResetTokenLookup(newTestPasswordResetVerification(), nil)
+			fixture.expectResetUserLookup(newTestPasswordResetUser(), nil)
+			fixture.expectResetAccountLookup(newTestPasswordResetAccount(), nil)
+			if tc.beforeHookErr == nil {
+				fixture.passwordSvc.On("Hash", "newpassword123").Return("newhash", nil).Once()
+				fixture.accountSvc.On("Update", mock.Anything, mock.MatchedBy(func(a *models.Account) bool {
+					return a.Password != nil && *a.Password == "newhash"
+				})).Return(&models.Account{ID: changePasswordTestAccountID, Password: new("newhash")}, nil).Once()
+				fixture.expectResetUserVerifiedUpdate(nil)
+				fixture.sessionSvc.On("DeleteAllByUserID", mock.Anything, changePasswordTestUserID).Return(nil).Once()
+				fixture.verificationSvc.On("Delete", mock.Anything, changePasswordTestVerificationID).Return(nil).Once()
+				fixture.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+				fixture.mailerSvc.On("SendEmail", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+			}
+
+			// WHEN
+			err := fixture.changePasswordUseCase().ChangePassword(testRequestContext(), changePasswordTestToken, "newpassword123")
+
+			// THEN
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantBeforeCallCount, fixture.hookBeforeCallCount)
+			assert.Equal(t, tc.wantAfterCallCount, fixture.hookAfterCallCount)
+			if tc.wantBeforeCallCount > 0 {
+				assert.Equal(t, changePasswordTestUserID, fixture.hookBeforeUserID)
+				assert.Equal(t, "newpassword123", fixture.hookBeforePassword)
+			}
+			if tc.wantAfterCallCount > 0 {
+				assert.Equal(t, changePasswordTestUserID, fixture.hookAfterUserID)
+				assert.True(t, fixture.hookAfterVerified)
+			}
+			if tc.beforeHookErr != nil {
+				fixture.accountSvc.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
+				fixture.sessionSvc.AssertNotCalled(t, "DeleteAllByUserID", mock.Anything, mock.Anything)
+				fixture.verificationSvc.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+			}
 		})
 	}
 }

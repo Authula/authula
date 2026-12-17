@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	emailtmpl "github.com/Authula/authula/core/email/template"
@@ -25,6 +26,16 @@ type emailPasswordTestFixture struct {
 	eventBus        *inttests.MockEventBus
 	tmplMgr         *emailtmpl.Manager
 	hooksExecutor   *services.ServiceHookExecutor
+
+	callOrder              []string
+	capturedUpdatedUser    *models.User
+	capturedUpdatedAccount *models.Account
+	hookBeforeUserID       string
+	hookBeforePassword     string
+	hookAfterUserID        string
+	hookAfterVerified      bool
+	hookAfterCallCount     int
+	hookBeforeCallCount    int
 }
 
 func newEmailPasswordTestFixture() *emailPasswordTestFixture {
@@ -89,6 +100,25 @@ func newEmailPasswordTestFixture() *emailPasswordTestFixture {
 	}
 }
 
+func newEmailPasswordTestFixtureWithCleanup(t *testing.T) *emailPasswordTestFixture {
+	t.Helper()
+
+	fixture := newEmailPasswordTestFixture()
+
+	t.Cleanup(func() {
+		fixture.userSvc.AssertExpectations(t)
+		fixture.accountSvc.AssertExpectations(t)
+		fixture.sessionSvc.AssertExpectations(t)
+		fixture.verificationSvc.AssertExpectations(t)
+		fixture.tokenSvc.AssertExpectations(t)
+		fixture.passwordSvc.AssertExpectations(t)
+		fixture.mailerSvc.AssertExpectations(t)
+		fixture.eventBus.AssertExpectations(t)
+	})
+
+	return fixture
+}
+
 func (f *emailPasswordTestFixture) signUpUseCase() SignUpUseCase {
 	return NewSignUpUseCase(f.globalConfig, f.pluginConfig, f.logger, f.userSvc, f.accountSvc, f.sessionSvc, f.tokenSvc, f.passwordSvc, f.eventBus, f.hooksExecutor)
 }
@@ -110,7 +140,7 @@ func (f *emailPasswordTestFixture) requestPasswordResetUseCase() RequestPassword
 }
 
 func (f *emailPasswordTestFixture) changePasswordUseCase() ChangePasswordUseCase {
-	return NewChangePasswordUseCase(f.globalConfig, f.logger, f.pluginConfig, f.userSvc, f.accountSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
+	return NewChangePasswordUseCase(f.globalConfig, f.logger, f.pluginConfig, f.userSvc, f.accountSvc, f.sessionSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
 }
 
 func (f *emailPasswordTestFixture) requestEmailChangeUseCase() RequestEmailChangeUseCase {
