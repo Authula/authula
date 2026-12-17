@@ -17,7 +17,11 @@ func WriteError(reqCtx *models.RequestContext, logger models.Logger, err error) 
 		logger.Error("oauth2 request failed", "status", status, "error", err)
 	}
 
-	reqCtx.SetJSONResponse(status, map[string]string{"message": message})
+	body := map[string]string{"message": message}
+	if code := errorCodeFor(err); code != "" {
+		body["code"] = code
+	}
+	reqCtx.SetJSONResponse(status, body)
 	if reqCtx.ResponseHeaders == nil {
 		reqCtx.ResponseHeaders = make(http.Header)
 	}
@@ -33,6 +37,7 @@ func statusFor(err error) (int, string) {
 	case errors.Is(err, constants.ErrUnauthorized), errors.Is(err, constants.ErrSessionNotFound):
 		return http.StatusUnauthorized, "authentication required"
 	case errors.Is(err, constants.ErrAccountConflict),
+		errors.Is(err, constants.ErrAccountExistsWithDifferentCredential),
 		errors.Is(err, constants.ErrAccountLinkedToAnotherUser),
 		errors.Is(err, constants.ErrEmailInUse):
 		return http.StatusConflict, "account conflict"
@@ -50,4 +55,11 @@ func statusFor(err error) (int, string) {
 	default:
 		return http.StatusInternalServerError, "internal server error"
 	}
+}
+
+func errorCodeFor(err error) string {
+	if errors.Is(err, constants.ErrAccountExistsWithDifferentCredential) {
+		return "account_exists_with_different_credential"
+	}
+	return ""
 }
