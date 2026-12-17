@@ -72,7 +72,7 @@ func (uc *signUpUseCase) SignUp(
 	user := &models.User{
 		Name:          name,
 		Email:         email,
-		EmailVerified: !uc.PluginConfig.RequireEmailVerification,
+		EmailVerified: false,
 		Image:         image,
 		Metadata:      metadata,
 	}
@@ -104,7 +104,7 @@ func (uc *signUpUseCase) SignUp(
 	var session *models.Session
 	sessionToken := ""
 
-	if uc.PluginConfig.AutoSignIn {
+	if uc.PluginConfig.AutoSignIn && !uc.PluginConfig.RequireEmailVerification {
 		token, err := uc.TokenService.Generate()
 		if err != nil {
 			uc.Logger.Error("failed to generate session token", "error", err)

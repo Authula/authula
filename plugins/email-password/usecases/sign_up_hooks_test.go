@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -13,99 +15,137 @@ import (
 	"github.com/Authula/authula/plugins/email-password/types"
 )
 
-func TestSignUpUseCaseHooks(t *testing.T) {
+var errBeforeSignUpHook = errors.New("hook rejected")
+
+func TestSignUpUseCase_Hooks(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name         string
-		setup        func(*emailPasswordTestFixture)
-		hookCallback func(*testing.T)
-		assert       func(*testing.T, *types.SignUpResult, error)
+	testCases := []struct {
+		name             string
+		beforeSignUpErr  error
+		afterSignUpErr   error
+		hookRegistered   bool
+		wantBeforeCalled bool
+		wantAfterCalled  bool
+		wantSession      bool
+		wantErr          error
 	}{
 		{
-			name: "before sign up hook fires with user",
-			setup: func(f *emailPasswordTestFixture) {
-				f.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
-					SignUp: &types.SignUpServiceHooksConfig{
-						BeforeSignUp: func(ctx context.Context, user *models.User) error {
-							require.Equal(t, "Test User", user.Name)
-							require.Equal(t, "test@example.com", user.Email)
-							return nil
-						},
-					},
-				}, f.logger, nil, nil)
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(nil, nil)
-				f.userSvc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.User{ID: "user-1", Name: "Test User", Email: "test@example.com"}, nil)
-				f.passwordSvc.On("Hash", mock.Anything).Return("hashed", nil)
-				f.accountSvc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.Account{ID: "acc-1"}, nil)
-				f.tokenSvc.On("Generate").Return("token-123", nil)
-				f.tokenSvc.On("Hash", mock.Anything).Return("hashed-token", nil)
-				f.sessionSvc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.Session{ID: "session-1"}, nil)
-				f.eventBus.On("Publish", mock.Anything).Return(nil)
-			},
-			assert: func(t *testing.T, result *types.SignUpResult, err error) {
-				require.NoError(t, err)
-				require.NotNil(t, result)
-			},
+			name:             "before sign up hook fires with the unverified user",
+			hookRegistered:   true,
+			wantBeforeCalled: true,
+			wantAfterCalled:  true,
+			wantSession:      true,
 		},
 		{
-			name: "before sign up hook error rejects sign up",
-			setup: func(f *emailPasswordTestFixture) {
-				f.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
-					SignUp: &types.SignUpServiceHooksConfig{
-						BeforeSignUp: func(ctx context.Context, user *models.User) error {
-							return errors.New("hook rejected")
-						},
-					},
-				}, f.logger, nil, nil)
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(nil, nil)
-			},
-			assert: func(t *testing.T, result *types.SignUpResult, err error) {
-				require.Error(t, err)
-				require.Equal(t, "hook rejected", err.Error())
-				require.Nil(t, result)
-			},
+			name:             "before sign up hook error rejects sign up",
+			hookRegistered:   true,
+			beforeSignUpErr:  errBeforeSignUpHook,
+			wantBeforeCalled: true,
+			wantErr:          errBeforeSignUpHook,
 		},
 		{
-			name: "after sign up hook fires with result",
-			setup: func(f *emailPasswordTestFixture) {
-				f.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
-					SignUp: &types.SignUpServiceHooksConfig{
-						AfterSignUp: func(ctx context.Context, result *types.SignUpResult) error {
-							require.Equal(t, "user-1", result.User.ID)
-							require.NotNil(t, result.Session)
-							return nil
-						},
-					},
-				}, f.logger, nil, nil)
-				f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").Return(nil, nil)
-				f.userSvc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.User{ID: "user-1", Name: "Test User", Email: "test@example.com"}, nil)
-				f.passwordSvc.On("Hash", mock.Anything).Return("hashed", nil)
-				f.accountSvc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.Account{ID: "acc-1"}, nil)
-				f.tokenSvc.On("Generate").Return("token-123", nil)
-				f.tokenSvc.On("Hash", mock.Anything).Return("hashed-token", nil)
-				f.sessionSvc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.Session{ID: "session-1"}, nil)
-				f.eventBus.On("Publish", mock.Anything).Return(nil)
-			},
-			assert: func(t *testing.T, result *types.SignUpResult, err error) {
-				require.NoError(t, err)
-				require.NotNil(t, result)
-			},
+			name:             "after sign up hook error does not fail sign up",
+			hookRegistered:   true,
+			afterSignUpErr:   errors.New("after hook failed"),
+			wantBeforeCalled: true,
+			wantAfterCalled:  true,
+			wantSession:      true,
+		},
+		{
+			name:        "sign up succeeds without hooks",
+			wantSession: true,
 		},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newEmailPasswordTestFixture()
-			tc.setup(f)
-			result, err := f.signUpUseCase().SignUp(testRequestContext(), "Test User", "test@example.com", "password123", nil, nil, nil, nil, nil)
-			tc.assert(t, result, err)
-			f.userSvc.AssertExpectations(t)
-			f.accountSvc.AssertExpectations(t)
-			f.passwordSvc.AssertExpectations(t)
-			f.sessionSvc.AssertExpectations(t)
-			f.tokenSvc.AssertExpectations(t)
+
+			// GIVEN
+			fixture := newSignUpUseCaseFixture(t)
+			fixture.pluginConfig.RequireEmailVerification = false
+			fixture.pluginConfig.AutoSignIn = true
+
+			if tc.hookRegistered {
+				fixture.hooksExecutor = services.NewServiceHookExecutor(&types.EmailPasswordServiceHooksConfig{
+					SignUp: &types.SignUpServiceHooksConfig{
+						BeforeSignUp: func(_ context.Context, user *models.User) error {
+							fixture.beforeSignUpUser = user
+							return tc.beforeSignUpErr
+						},
+						AfterSignUp: func(_ context.Context, result *types.SignUpResult) error {
+							fixture.afterSignUpResult = result
+							return tc.afterSignUpErr
+						},
+					},
+				}, fixture.logger, nil, nil)
+			}
+
+			if tc.beforeSignUpErr != nil {
+				fixture.expectGetByEmailNotFound()
+			} else {
+				fixture.expectGetByEmailNotFound()
+				fixture.expectCreateUserSuccessWithoutMetadata()
+				fixture.passwordSvc.On("Hash", "password123").Return("hashed-password", nil).Once()
+				fixture.accountSvc.On("Create", mock.Anything, signUpTestUserID, signUpTestEmail, models.AuthProviderEmail.String(), new("hashed-password")).
+					Return(&models.Account{ID: "account-1", UserID: signUpTestUserID}, nil).Once()
+				fixture.tokenSvc.On("Generate").Return(signUpTestToken, nil).Once()
+				fixture.tokenSvc.On("Hash", signUpTestToken).Return("hashed-session-token").Once()
+				fixture.sessionSvc.On("Create", mock.Anything, signUpTestUserID, "hashed-session-token", (*string)(nil), (*string)(nil), time.Hour).
+					Return(&models.Session{ID: "session-1", UserID: signUpTestUserID}, nil).Once()
+				fixture.expectSignedUpEventPublished()
+			}
+
+			// WHEN
+			result, err := fixture.signUpUseCase().SignUp(
+				context.Background(),
+				signUpTestName,
+				signUpTestEmail,
+				"password123",
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+			)
+
+			// THEN
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.NotNil(t, result.User)
+				assert.Equal(t, signUpTestUserID, result.User.ID)
+				if tc.wantSession {
+					require.NotNil(t, result.Session)
+					assert.Equal(t, "session-1", result.Session.ID)
+				} else {
+					assert.Nil(t, result.Session)
+				}
+			}
+
+			if tc.wantBeforeCalled {
+				require.NotNil(t, fixture.beforeSignUpUser)
+				assert.Equal(t, signUpTestName, fixture.beforeSignUpUser.Name)
+				assert.Equal(t, signUpTestEmail, fixture.beforeSignUpUser.Email)
+				assert.False(t, fixture.beforeSignUpUser.EmailVerified)
+			} else {
+				assert.Nil(t, fixture.beforeSignUpUser)
+			}
+
+			if tc.wantAfterCalled {
+				require.NotNil(t, fixture.afterSignUpResult)
+				require.NotNil(t, fixture.afterSignUpResult.User)
+				assert.Equal(t, signUpTestUserID, fixture.afterSignUpResult.User.ID)
+				require.NotNil(t, fixture.afterSignUpResult.Session)
+				assert.Equal(t, "session-1", fixture.afterSignUpResult.Session.ID)
+				assert.Equal(t, signUpTestToken, fixture.afterSignUpResult.SessionToken)
+			} else {
+				assert.Nil(t, fixture.afterSignUpResult)
+			}
 		})
 	}
 }
