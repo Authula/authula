@@ -57,7 +57,7 @@ func newCallbackFixture(t *testing.T, provider *oauth2tests.MockProvider) *callb
 		tokenService,
 	)
 
-	return &callbackFixture{
+	fixture := &callbackFixture{
 		useCase:        useCase,
 		provider:       provider,
 		userService:    userService,
@@ -67,6 +67,11 @@ func newCallbackFixture(t *testing.T, provider *oauth2tests.MockProvider) *callb
 		repo:           repo,
 		logger:         logger,
 	}
+	t.Cleanup(func() {
+		fixture.assertExpectations(t)
+	})
+
+	return fixture
 }
 
 func (f *callbackFixture) request(t *testing.T, purpose string, actorID string) *types.CallbackRequest {
@@ -309,6 +314,7 @@ func TestCallbackUseCase(t *testing.T) {
 
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
 				f.userService.On("GetByEmail", mock.Anything, "user@example.com").Return(user, nil)
+				f.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, nil)
 				f.accountService.On("CreateOAuth2", mock.Anything, "user-1", "google-1", "google", "new-access-token", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("unique constraint"))
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(account, nil).Once()
 				f.accountService.On("UpdateOAuth2Tokens", mock.Anything, "account-1", "new-access-token", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(account, nil)
@@ -758,6 +764,7 @@ func TestCallbackUseCase(t *testing.T) {
 			setup: func(f *callbackFixture) {
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
 				f.userService.On("GetByEmail", mock.Anything, "user@example.com").Return(&models.User{ID: "user-1", Email: "user@example.com"}, nil)
+				f.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, nil)
 				f.accountService.On("CreateOAuth2", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("unique constraint"))
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(&models.Account{ID: "account-1", UserID: "user-2", ProviderID: "google", AccountID: "google-1"}, nil).Once()
 			},
@@ -774,6 +781,7 @@ func TestCallbackUseCase(t *testing.T) {
 			setup: func(f *callbackFixture) {
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
 				f.userService.On("GetByEmail", mock.Anything, "user@example.com").Return(&models.User{ID: "user-1", Email: "user@example.com"}, nil)
+				f.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, nil)
 				f.accountService.On("CreateOAuth2", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, coreservices.ErrAccountLinkedToAnotherUser)
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
 			},
@@ -790,6 +798,7 @@ func TestCallbackUseCase(t *testing.T) {
 			setup: func(f *callbackFixture) {
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
 				f.userService.On("GetByEmail", mock.Anything, "user@example.com").Return(&models.User{ID: "user-1", Email: "user@example.com"}, nil)
+				f.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, nil)
 				f.accountService.On("CreateOAuth2", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, coreservices.ErrTokenExpired)
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
 			},
@@ -875,6 +884,7 @@ func TestCallbackUseCase(t *testing.T) {
 
 				f.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil)
 				f.userService.On("GetByEmail", mock.Anything, "user@example.com").Return(user, nil)
+				f.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, nil)
 				f.accountService.On("CreateOAuth2", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(account, nil)
 				f.tokenService.On("Generate").Return(nil, errors.New("generate failed"))
 			},
@@ -982,6 +992,147 @@ func TestCallbackUseCase(t *testing.T) {
 			}
 
 			f.assertExpectations(t)
+		})
+	}
+}
+
+func TestCallbackUseCase_EmailMatchPasswordCredential(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name                     string
+		providerEmailVerified    bool
+		matchedUserEmailVerified bool
+		establishedLink          bool
+		expectPasswordLookup     bool
+		passwordLookupFails      bool
+		emailAccount             *models.Account
+		wantErr                  error
+		wantUserID               string
+		wantSessionToken         string
+	}{
+		{
+			name:                     "refuses auto-merge when the matched user has a password credential and a legacy verified flag",
+			providerEmailVerified:    true,
+			matchedUserEmailVerified: true,
+			expectPasswordLookup:     true,
+			emailAccount:             &models.Account{ID: "email-account-1", UserID: "user-1", AccountID: "user@example.com", ProviderID: models.AuthProviderEmail.String(), Password: new("hashed-password")},
+			wantErr:                  constants.ErrAccountExistsWithDifferentCredential,
+		},
+		{
+			name:                     "refuses auto-merge when the matched user has a password credential and is unverified",
+			providerEmailVerified:    true,
+			matchedUserEmailVerified: false,
+			expectPasswordLookup:     true,
+			emailAccount:             &models.Account{ID: "email-account-1", UserID: "user-1", AccountID: "user@example.com", ProviderID: models.AuthProviderEmail.String(), Password: new("hashed-password")},
+			wantErr:                  constants.ErrAccountExistsWithDifferentCredential,
+		},
+		{
+			name:                     "rejects a provider-unverified email before checking for a password credential",
+			providerEmailVerified:    false,
+			matchedUserEmailVerified: true,
+			emailAccount:             &models.Account{ID: "email-account-1", UserID: "user-1", AccountID: "user@example.com", ProviderID: models.AuthProviderEmail.String(), Password: new("hashed-password")},
+			wantErr:                  constants.ErrEmailNotVerified,
+		},
+		{
+			name:                     "allows auto-merge into an OAuth-only user with no email account",
+			providerEmailVerified:    true,
+			matchedUserEmailVerified: true,
+			expectPasswordLookup:     true,
+			wantUserID:               "user-1",
+			wantSessionToken:         "plain-session-token",
+		},
+		{
+			name:                     "allows auto-merge when the email account row has no password",
+			providerEmailVerified:    true,
+			matchedUserEmailVerified: true,
+			expectPasswordLookup:     true,
+			emailAccount:             &models.Account{ID: "email-account-1", UserID: "user-1", AccountID: "user@example.com", ProviderID: models.AuthProviderEmail.String()},
+			wantUserID:               "user-1",
+			wantSessionToken:         "plain-session-token",
+		},
+		{
+			name:                     "allows an established OAuth link for a user with a password credential",
+			providerEmailVerified:    true,
+			matchedUserEmailVerified: true,
+			establishedLink:          true,
+			wantUserID:               "user-1",
+			wantSessionToken:         "plain-session-token",
+		},
+		{
+			name:                  "fails when the password credential lookup fails",
+			providerEmailVerified: true,
+			expectPasswordLookup:  true,
+			passwordLookupFails:   true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// GIVEN
+			provider := &oauth2tests.MockProvider{
+				ProviderName: "google",
+				Token:        newOAuthToken(),
+				UserInfo: &types.UserInfo{
+					ProviderAccountID: "google-1",
+					Email:             "user@example.com",
+					EmailVerified:     tc.providerEmailVerified,
+					Name:              "User",
+				},
+			}
+			fixture := newCallbackFixture(t, provider)
+			matchedUser := &models.User{ID: "user-1", Email: "user@example.com", EmailVerified: tc.matchedUserEmailVerified}
+			session := &models.Session{ID: "session-new", UserID: "user-1", ExpiresAt: time.Now().Add(time.Hour)}
+
+			if tc.establishedLink {
+				existingAccount := &models.Account{ID: "google-account-1", UserID: "user-1", ProviderID: "google", AccountID: "google-1"}
+				fixture.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(existingAccount, nil).Once()
+				fixture.userService.On("GetByID", mock.Anything, "user-1").Return(matchedUser, nil).Once()
+				fixture.accountService.On("UpdateOAuth2Tokens", mock.Anything, "google-account-1", "new-access-token", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(existingAccount, nil).Once()
+			} else {
+				fixture.accountService.On("GetByProviderAndAccountID", mock.Anything, "google", "google-1").Return(nil, nil).Once()
+				fixture.userService.On("GetByEmail", mock.Anything, "user@example.com").Return(matchedUser, nil).Once()
+				if tc.expectPasswordLookup {
+					if tc.passwordLookupFails {
+						fixture.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(nil, errors.New("lookup failed")).Once()
+					} else {
+						fixture.accountService.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).Return(tc.emailAccount, nil).Once()
+					}
+				}
+				if tc.wantErr == nil && !tc.passwordLookupFails {
+					createdAccount := &models.Account{ID: "google-account-1", UserID: "user-1", ProviderID: "google", AccountID: "google-1"}
+					fixture.accountService.On("CreateOAuth2", mock.Anything, "user-1", "google-1", "google", "new-access-token", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(createdAccount, nil).Once()
+				}
+			}
+			if tc.wantErr == nil && !tc.passwordLookupFails {
+				fixture.tokenService.On("Generate").Return("plain-session-token", nil).Once()
+				fixture.tokenService.On("Hash", "plain-session-token").Return("hashed-session-token").Once()
+				fixture.sessionService.On("Create", mock.Anything, "user-1", "hashed-session-token", mock.Anything, mock.Anything, time.Hour).Return(session, nil).Once()
+			}
+			req := fixture.request(t, types.OAuthFlowPurposeLogin, "")
+
+			// WHEN
+			result, err := fixture.useCase.Callback(context.Background(), req, nil, nil)
+
+			// THEN
+			if tc.passwordLookupFails {
+				require.Error(t, err)
+				assert.Nil(t, result)
+				return
+			}
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.NotNil(t, result.User)
+			require.NotNil(t, result.Session)
+			assert.Equal(t, tc.wantUserID, result.User.ID)
+			assert.Equal(t, tc.wantSessionToken, result.SessionToken)
 		})
 	}
 }

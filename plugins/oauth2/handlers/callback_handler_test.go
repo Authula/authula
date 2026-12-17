@@ -64,15 +64,18 @@ func TestCallbackHandler_RequiresStateAndBinding(t *testing.T) {
 		{name: "missing binding", target: "/oauth2/callback/google?code=1&state=state-1"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			// GIVEN
 			stub := &callbackUseCaseStub{}
-			req, reqCtx, recorder := newCallbackRequest(t, tt.target, tt.binding)
+			req, reqCtx, recorder := newCallbackRequest(t, tc.target, tc.binding)
 
+			// WHEN
 			newCallbackHandler(stub).Handle()(recorder, req)
 
+			// THEN
 			assert.Equal(t, http.StatusUnprocessableEntity, reqCtx.ResponseStatus)
 			assert.Equal(t, "no-store", reqCtx.ResponseHeaders.Get("Cache-Control"))
 			assert.False(t, stub.called)
@@ -96,7 +99,9 @@ func TestCallbackHandler(t *testing.T) {
 
 	tests := []struct {
 		name             string
-		result           func() *types.CallbackResult
+		sessionToken     string
+		reusedSession    bool
+		redirectTo       string
 		wantStatus       int
 		wantRedirectURL  string
 		wantSessionToken string
@@ -106,14 +111,8 @@ func TestCallbackHandler(t *testing.T) {
 		wantBinding      string
 	}{
 		{
-			name: "success returns a safe response and sets the session",
-			result: func() *types.CallbackResult {
-				return &types.CallbackResult{
-					User:         &models.User{ID: "user-1", Email: "user@example.com"},
-					Session:      safeSession(),
-					SessionToken: "plain-token",
-				}
-			},
+			name:             "success returns a safe response and sets the session",
+			sessionToken:     "plain-token",
 			wantStatus:       http.StatusOK,
 			wantSessionToken: "plain-token",
 			wantSafeBody:     true,
@@ -121,28 +120,16 @@ func TestCallbackHandler(t *testing.T) {
 			wantBinding:      "binding-1",
 		},
 		{
-			name: "reused session does not mint a new token",
-			result: func() *types.CallbackResult {
-				return &types.CallbackResult{
-					User:          &models.User{ID: "user-1"},
-					Session:       safeSession(),
-					ReusedSession: true,
-				}
-			},
+			name:             "reused session does not mint a new token",
+			reusedSession:    true,
 			wantStatus:       http.StatusOK,
 			wantNoToken:      true,
 			wantCacheControl: "no-store",
 			wantBinding:      "binding-1",
 		},
 		{
-			name: "redirect is applied only after usecase success",
-			result: func() *types.CallbackResult {
-				return &types.CallbackResult{
-					User:       &models.User{ID: "user-1"},
-					Session:    safeSession(),
-					RedirectTo: "/welcome",
-				}
-			},
+			name:            "redirect is applied only after usecase success",
+			redirectTo:      "/welcome",
 			wantStatus:      http.StatusFound,
 			wantRedirectURL: "/welcome",
 			wantNoToken:     true,
@@ -150,30 +137,39 @@ func TestCallbackHandler(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			stub := &callbackUseCaseStub{result: tt.result()}
+			// GIVEN
+			stub := &callbackUseCaseStub{result: &types.CallbackResult{
+				User:          &models.User{ID: "user-1", Email: "user@example.com"},
+				Session:       safeSession(),
+				SessionToken:  tc.sessionToken,
+				ReusedSession: tc.reusedSession,
+				RedirectTo:    tc.redirectTo,
+			}}
 			req, reqCtx, recorder := newCallbackRequest(t, "/oauth2/callback/google?code=1&state=state-1", true)
 
+			// WHEN
 			newCallbackHandler(stub).Handle()(recorder, req)
 
-			assert.Equal(t, tt.wantStatus, reqCtx.ResponseStatus)
-			assert.Equal(t, tt.wantCacheControl, reqCtx.ResponseHeaders.Get("Cache-Control"))
+			// THEN
+			assert.Equal(t, tc.wantStatus, reqCtx.ResponseStatus)
+			assert.Equal(t, tc.wantCacheControl, reqCtx.ResponseHeaders.Get("Cache-Control"))
 			assert.Equal(t, "session-1", reqCtx.Values[models.ContextSessionID.String()])
-			assert.Equal(t, tt.wantRedirectURL, reqCtx.RedirectURL)
+			assert.Equal(t, tc.wantRedirectURL, reqCtx.RedirectURL)
 			require.NotNil(t, stub.req)
-			assert.Equal(t, tt.wantBinding, stub.req.Binding)
+			assert.Equal(t, tc.wantBinding, stub.req.Binding)
 
-			if tt.wantSessionToken != "" {
-				assert.Equal(t, tt.wantSessionToken, reqCtx.Values[models.ContextSessionToken.String()])
+			if tc.wantSessionToken != "" {
+				assert.Equal(t, tc.wantSessionToken, reqCtx.Values[models.ContextSessionToken.String()])
 			}
-			if tt.wantNoToken {
+			if tc.wantNoToken {
 				assert.NotContains(t, reqCtx.Values, models.ContextSessionToken.String())
 			}
 
-			if tt.wantSafeBody {
+			if tc.wantSafeBody {
 				assert.Equal(t, "user-1", reqCtx.Actor.ID)
 
 				var body map[string]any
@@ -192,6 +188,7 @@ func TestCallbackHandler(t *testing.T) {
 func TestCallbackHandler_ProviderErrorRedirect(t *testing.T) {
 	t.Parallel()
 
+	// GIVEN
 	stub := &callbackUseCaseStub{err: &usecases.RedirectError{
 		RedirectTo:  "/welcome",
 		Code:        "access_denied",
@@ -199,8 +196,10 @@ func TestCallbackHandler_ProviderErrorRedirect(t *testing.T) {
 	}}
 	req, reqCtx, recorder := newCallbackRequest(t, "/oauth2/callback/google?code=1&state=state-1", true)
 
+	// WHEN
 	newCallbackHandler(stub).Handle()(recorder, req)
 
+	// THEN
 	assert.Equal(t, http.StatusFound, reqCtx.ResponseStatus)
 	assert.Equal(t, "no-store", reqCtx.ResponseHeaders.Get("Cache-Control"))
 	assert.Equal(t, "/welcome?error=access_denied&error_description=user+cancelled", reqCtx.RedirectURL)
@@ -213,25 +212,34 @@ func TestCallbackHandler_ErrorStatusMapping(t *testing.T) {
 		name       string
 		err        error
 		wantStatus int
+		wantCode   string
 	}{
 		{name: "denied", err: constants.ErrAccessDenied, wantStatus: http.StatusUnauthorized},
 		{name: "conflict", err: constants.ErrAccountLinkedToAnotherUser, wantStatus: http.StatusConflict},
+		{name: "account exists with a different credential", err: constants.ErrAccountExistsWithDifferentCredential, wantStatus: http.StatusConflict, wantCode: "account_exists_with_different_credential"},
 		{name: "validation", err: constants.ErrEmailRequired, wantStatus: http.StatusUnprocessableEntity},
 		{name: "provider failure", err: constants.ErrProviderFailure, wantStatus: http.StatusBadGateway},
 		{name: "unexpected", err: errors.New("internal provider detail"), wantStatus: http.StatusInternalServerError},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			stub := &callbackUseCaseStub{err: tt.err}
+			// GIVEN
+			stub := &callbackUseCaseStub{err: tc.err}
 			req, reqCtx, recorder := newCallbackRequest(t, "/oauth2/callback/google?code=1&state=state-1", true)
 
+			// WHEN
 			newCallbackHandler(stub).Handle()(recorder, req)
 
-			assert.Equal(t, tt.wantStatus, reqCtx.ResponseStatus)
+			// THEN
+			assert.Equal(t, tc.wantStatus, reqCtx.ResponseStatus)
 			assert.False(t, strings.Contains(string(reqCtx.ResponseBody), "internal provider detail"))
+
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(reqCtx.ResponseBody, &body))
+			assert.Equal(t, tc.wantCode, body["code"])
 		})
 	}
 }
