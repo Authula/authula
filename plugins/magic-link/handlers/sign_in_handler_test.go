@@ -5,134 +5,120 @@ import (
 	"errors"
 	"net/http"
 	"testing"
-	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	internaltests "github.com/Authula/authula/internal/tests"
 	"github.com/Authula/authula/models"
+	magicconstants "github.com/Authula/authula/plugins/magic-link/constants"
+	plugintests "github.com/Authula/authula/plugins/magic-link/tests"
 	"github.com/Authula/authula/plugins/magic-link/types"
-	"github.com/Authula/authula/plugins/magic-link/usecases"
 )
 
+var errMockSignInDatabase = errors.New("database error")
+
+type signInHandlerFixture struct {
+	handler *SignInHandler
+	useCase *plugintests.MockSignInUseCase
+}
+
+func newSignInHandlerFixture(t *testing.T) *signInHandlerFixture {
+	t.Helper()
+
+	fixture := &signInHandlerFixture{useCase: new(plugintests.MockSignInUseCase)}
+	fixture.handler = &SignInHandler{UseCase: fixture.useCase}
+
+	t.Cleanup(func() {
+		fixture.useCase.AssertExpectations(t)
+	})
+
+	return fixture
+}
+
+func (f *signInHandlerFixture) expectSignIn(email string, result *types.MagicLinkSignInResult, err error) {
+	f.useCase.On("SignIn", mock.Anything, (*string)(nil), email, (*string)(nil)).Return(result, err).Once()
+}
+
 func TestSignInHandler(t *testing.T) {
+	t.Parallel()
+
 	testCases := []struct {
-		name         string
-		requestBody  []byte
-		setup        func(t *testing.T, reqCtx *models.RequestContext, userService *internaltests.MockUserService, accountService *internaltests.MockAccountService, tokenService *internaltests.MockTokenService, verificationService *internaltests.MockVerificationService)
-		assertResult func(t *testing.T, reqCtx *models.RequestContext)
+		name          string
+		requestBody   []byte
+		actor         *models.Actor
+		useCaseErr    error
+		expectUseCase bool
+		wantStatus    int
+		wantMessage   string
 	}{
 		{
-			name:        "valid request with existing user",
-			requestBody: internaltests.MarshalToJSON(t, types.MagicLinkSignInRequest{Email: "test@example.com"}),
-			setup: func(t *testing.T, reqCtx *models.RequestContext, userService *internaltests.MockUserService, accountService *internaltests.MockAccountService, tokenService *internaltests.MockTokenService, verificationService *internaltests.MockVerificationService) {
-				userService.On("GetByEmail", mock.Anything, "test@example.com").Return(&models.User{ID: "user-123", Email: "test@example.com"}, nil).Once()
-				tokenService.On("Generate").Return("token-123", nil).Once()
-				tokenService.On("Hash", "token-123").Return("hashed-token-123").Once()
-				verificationService.On("Create", mock.Anything, "user-123", "hashed-token-123", models.TypeMagicLinkSignInRequest, "test@example.com", 15*time.Minute).
-					Return(&models.Verification{ID: "verif-1"}, nil).Once()
-
-				t.Cleanup(func() {
-					userService.AssertExpectations(t)
-					tokenService.AssertExpectations(t)
-					verificationService.AssertExpectations(t)
-				})
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				if reqCtx.ResponseStatus != http.StatusOK {
-					t.Fatalf("expected status OK, got %d", reqCtx.ResponseStatus)
-				}
-
-				var resp types.MagicLinkSignInResponse
-				if err := json.Unmarshal(reqCtx.ResponseBody, &resp); err != nil {
-					t.Fatalf("expected valid JSON response, got error: %v", err)
-				}
-				if resp.Message == "" {
-					t.Fatal("expected message in response")
-				}
-			},
+			name:          "valid request returns the generic success response",
+			requestBody:   internaltests.MarshalToJSON(t, types.MagicLinkSignInRequest{Email: "test@example.com"}),
+			expectUseCase: true,
+			wantStatus:    http.StatusOK,
+			wantMessage:   "if an account exists for this email, a magic link has been sent.",
+		},
+		{
+			name:          "password credential refusal returns the identical generic success response",
+			requestBody:   internaltests.MarshalToJSON(t, types.MagicLinkSignInRequest{Email: "test@example.com"}),
+			useCaseErr:    magicconstants.ErrAccountHasPasswordCredential,
+			expectUseCase: true,
+			wantStatus:    http.StatusOK,
+			wantMessage:   "if an account exists for this email, a magic link has been sent.",
 		},
 		{
 			name:        "invalid json",
 			requestBody: []byte("{invalid"),
-			setup: func(t *testing.T, reqCtx *models.RequestContext, userService *internaltests.MockUserService, accountService *internaltests.MockAccountService, tokenService *internaltests.MockTokenService, verificationService *internaltests.MockVerificationService) {
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				internaltests.AssertErrorMessage(t, reqCtx, http.StatusUnprocessableEntity, "invalid character 'i' looking for beginning of object key string")
-			},
+			wantStatus:  http.StatusUnprocessableEntity,
+			wantMessage: "invalid character 'i' looking for beginning of object key string",
 		},
 		{
-			name:        "use case error",
-			requestBody: internaltests.MarshalToJSON(t, types.MagicLinkSignInRequest{Email: "test@example.com"}),
-			setup: func(t *testing.T, reqCtx *models.RequestContext, userService *internaltests.MockUserService, accountService *internaltests.MockAccountService, tokenService *internaltests.MockTokenService, verificationService *internaltests.MockVerificationService) {
-				userService.On("GetByEmail", mock.Anything, "test@example.com").Return(nil, errors.New("database error")).Once()
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				if !reqCtx.Handled {
-					t.Fatal("expected request to be marked as handled")
-				}
-				if reqCtx.ResponseStatus != http.StatusBadRequest {
-					t.Fatalf("expected status BadRequest, got %d", reqCtx.ResponseStatus)
-				}
-
-				var errResp map[string]any
-				_ = json.Unmarshal(reqCtx.ResponseBody, &errResp)
-				if errResp["message"] == nil {
-					t.Fatal("expected error message in response")
-				}
-			},
+			name:          "use case error returns bad request",
+			requestBody:   internaltests.MarshalToJSON(t, types.MagicLinkSignInRequest{Email: "test@example.com"}),
+			useCaseErr:    errMockSignInDatabase,
+			expectUseCase: true,
+			wantStatus:    http.StatusBadRequest,
+			wantMessage:   "database error",
 		},
 		{
 			name:        "already authenticated returns bad request",
 			requestBody: internaltests.MarshalToJSON(t, types.MagicLinkSignInRequest{Email: "test@example.com"}),
-			setup: func(t *testing.T, reqCtx *models.RequestContext, userService *internaltests.MockUserService, accountService *internaltests.MockAccountService, tokenService *internaltests.MockTokenService, verificationService *internaltests.MockVerificationService) {
-				reqCtx.Actor = &models.Actor{ID: "user-123", Type: models.ActorUser}
-			},
-			assertResult: func(t *testing.T, reqCtx *models.RequestContext) {
-				if reqCtx.ResponseStatus != http.StatusBadRequest {
-					t.Fatalf("expected status BadRequest, got %d", reqCtx.ResponseStatus)
-				}
-				var errResp map[string]any
-				_ = json.Unmarshal(reqCtx.ResponseBody, &errResp)
-				if errResp["message"] != "you're already authenticated." {
-					t.Fatalf("expected authenticated message, got %v", errResp["message"])
-				}
-			},
+			actor:       &models.Actor{ID: "user-123", Type: models.ActorUser},
+			wantStatus:  http.StatusBadRequest,
+			wantMessage: "you're already authenticated.",
 		},
 	}
 
-	for _, tt := range testCases {
-		t.Run(tt.name, func(t *testing.T) {
-			reqBody := tt.requestBody
-			if reqBody == nil {
-				reqBody = []byte(`{}`)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// GIVEN
+			fixture := newSignInHandlerFixture(t)
+			if tc.expectUseCase {
+				var result *types.MagicLinkSignInResult
+				if tc.useCaseErr == nil {
+					result = &types.MagicLinkSignInResult{Token: "token-123"}
+				}
+				fixture.expectSignIn("test@example.com", result, tc.useCaseErr)
 			}
 
-			req, w, reqCtx := internaltests.NewHandlerRequestWithActor(t, http.MethodPost, "/magic-link/sign-in", reqBody, nil)
+			req, w, reqCtx := internaltests.NewHandlerRequestWithActor(t, http.MethodPost, "/magic-link/sign-in", tc.requestBody, tc.actor)
 
-			userService := &internaltests.MockUserService{}
-			accountService := &internaltests.MockAccountService{}
-			tokenService := &internaltests.MockTokenService{}
-			verificationService := &internaltests.MockVerificationService{}
+			// WHEN
+			fixture.handler.Handler()(w, req)
 
-			pluginConfig := &types.MagicLinkPluginConfig{ExpiresIn: 15 * time.Minute}
-			useCase := &usecases.SignInUseCaseImpl{
-				GlobalConfig:        &models.Config{BaseURL: "http://localhost", BasePath: "/auth"},
-				PluginConfig:        pluginConfig,
-				Logger:              &internaltests.MockLogger{},
-				UserService:         userService,
-				AccountService:      accountService,
-				TokenService:        tokenService,
-				VerificationService: verificationService,
-				MailerService:       nil,
+			// THEN
+			if tc.wantStatus != http.StatusOK {
+				assert.True(t, reqCtx.Handled)
 			}
+			assert.Equal(t, tc.wantStatus, reqCtx.ResponseStatus)
 
-			tt.setup(t, reqCtx, userService, accountService, tokenService, verificationService)
-
-			handler := &SignInHandler{UseCase: useCase}
-			handler.Handler()(w, req)
-
-			tt.assertResult(t, reqCtx)
+			var resp types.MagicLinkSignInResponse
+			require.NoError(t, json.Unmarshal(reqCtx.ResponseBody, &resp))
+			assert.Equal(t, tc.wantMessage, resp.Message)
 		})
 	}
 }
