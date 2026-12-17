@@ -19,7 +19,7 @@ func BuildUseCases(p *EmailPasswordPlugin) *usecases.UseCases {
 	verifyEmailUseCase := usecases.NewVerifyEmailUseCase(p.globalConfig, p.pluginConfig, p.logger, p.userService, p.accountService, p.verificationService, p.tokenService, p.mailerService, p.ctx.EventBus, p.emailTemplateManager, p.hooksExecutor)
 	sendEmailVerificationUseCase := usecases.NewSendEmailVerificationUseCase(p.globalConfig, p.pluginConfig, p.logger, p.userService, p.verificationService, p.tokenService, p.mailerService, p.emailTemplateManager)
 	requestPasswordResetUseCase := usecases.NewRequestPasswordResetUseCase(p.logger, p.globalConfig, p.pluginConfig, p.userService, p.verificationService, p.tokenService, p.mailerService, p.emailTemplateManager, p.hooksExecutor)
-	changePasswordUseCase := usecases.NewChangePasswordUseCase(p.globalConfig, p.logger, p.pluginConfig, p.userService, p.accountService, p.verificationService, p.tokenService, p.passwordService, p.mailerService, p.ctx.EventBus, p.emailTemplateManager, p.hooksExecutor)
+	changePasswordUseCase := usecases.NewChangePasswordUseCase(p.globalConfig, p.logger, p.pluginConfig, p.userService, p.accountService, p.sessionService, p.verificationService, p.tokenService, p.passwordService, p.mailerService, p.ctx.EventBus, p.emailTemplateManager, p.hooksExecutor)
 	requestEmailChangeUseCase := usecases.NewRequestEmailChangeUseCase(p.logger, p.globalConfig, p.pluginConfig, p.userService, p.verificationService, p.tokenService, p.mailerService, p.emailTemplateManager, p.hooksExecutor)
 
 	return &usecases.UseCases{
