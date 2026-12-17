@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Authula/authula/models"
+	magicconstants "github.com/Authula/authula/plugins/magic-link/constants"
 	"github.com/Authula/authula/plugins/magic-link/types"
 	"github.com/Authula/authula/plugins/magic-link/usecases"
 	"github.com/Authula/authula/util"
@@ -39,7 +41,7 @@ func (h *SignInHandler) Handler() http.HandlerFunc {
 		}
 
 		_, err := h.UseCase.SignIn(ctx, request.Name, request.Email, request.CallbackURL)
-		if err != nil {
+		if err != nil && !errors.Is(err, magicconstants.ErrAccountHasPasswordCredential) {
 			reqCtx.SetJSONResponse(http.StatusBadRequest, map[string]any{"message": err.Error()})
 			reqCtx.Handled = true
 			return
