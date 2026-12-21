@@ -257,6 +257,13 @@ func (uc *callbackUseCase) resolveUser(ctx context.Context, providerID string, u
 		if !userInfo.EmailVerified {
 			return nil, nil, false, constants.ErrEmailNotVerified
 		}
+		emailAccount, err := uc.AccountService.GetByUserIDAndProvider(ctx, user.ID, models.AuthProviderEmail.String())
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("failed to check password credential: %w", err)
+		}
+		if emailAccount != nil && emailAccount.Password != nil {
+			return nil, nil, false, constants.ErrAccountExistsWithDifferentCredential
+		}
 		return user, nil, false, nil
 	}
 

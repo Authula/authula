@@ -213,9 +213,11 @@ func TestCallbackHandler_ErrorStatusMapping(t *testing.T) {
 		name       string
 		err        error
 		wantStatus int
+		wantCode   string
 	}{
 		{name: "denied", err: constants.ErrAccessDenied, wantStatus: http.StatusUnauthorized},
 		{name: "conflict", err: constants.ErrAccountLinkedToAnotherUser, wantStatus: http.StatusConflict},
+		{name: "account exists with a different credential", err: constants.ErrAccountExistsWithDifferentCredential, wantStatus: http.StatusConflict, wantCode: "account_exists_with_different_credential"},
 		{name: "validation", err: constants.ErrEmailRequired, wantStatus: http.StatusUnprocessableEntity},
 		{name: "provider failure", err: constants.ErrProviderFailure, wantStatus: http.StatusBadGateway},
 		{name: "unexpected", err: errors.New("internal provider detail"), wantStatus: http.StatusInternalServerError},
@@ -232,6 +234,10 @@ func TestCallbackHandler_ErrorStatusMapping(t *testing.T) {
 
 			assert.Equal(t, tt.wantStatus, reqCtx.ResponseStatus)
 			assert.False(t, strings.Contains(string(reqCtx.ResponseBody), "internal provider detail"))
+
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(reqCtx.ResponseBody, &body))
+			assert.Equal(t, tt.wantCode, body["code"])
 		})
 	}
 }
