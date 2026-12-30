@@ -71,7 +71,7 @@ func RegisterOpenAPIDocs(svc openapi.OpenAPIService) error {
 		"/email-password/change-password",
 		openapi.WithOperationID("changePassword"),
 		openapi.WithSummary("Change password"),
-		openapi.WithDescription("Changes the user's password. Provide password with exactly one credential: token for the unauthenticated password-reset flow, or current_password for the authenticated flow. Returns 401 for an invalid session or current password, and 422 for an invalid request shape or a weak or reused password."),
+		openapi.WithDescription("Changes the user's password using a reset token or, with an active session, the current password."),
 		openapi.WithTags("Email Password Plugin"),
 		openapi.WithRequest(&types.ChangePasswordRequest{}),
 		openapi.WithResponseStatus(http.StatusOK, &types.ChangePasswordResponse{}),

@@ -127,8 +127,6 @@ type ChangePasswordRequest struct {
 }
 
 func (p *ChangePasswordRequest) Validate() error {
-	// Passwords are never trimmed, as leading and trailing whitespace is part
-	// of the password. The reset token keeps the historical trimming.
 	hasToken := p.Token != ""
 	hasCurrentPassword := p.CurrentPassword != ""
 
