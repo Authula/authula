@@ -19,8 +19,8 @@ import (
 func TestChangePasswordHandler(t *testing.T) {
 	t.Parallel()
 
-	tokenBody := internaltests.MarshalToJSON(t, types.ChangePasswordRequest{Token: "token", Password: "password123"})
-	currentBody := []byte(`{"current_password":"old-secret","password":"new-secret"}`)
+	tokenBody := internaltests.MarshalToJSON(t, types.ChangePasswordRequest{Token: "token", NewPassword: "password123"})
+	currentBody := []byte(`{"current_password":"old-secret","new_password":"new-secret"}`)
 
 	tests := []struct {
 		name           string
@@ -35,12 +35,12 @@ func TestChangePasswordHandler(t *testing.T) {
 		{name: "invalid_json", withContext: true, body: []byte("{"), expectedStatus: http.StatusUnprocessableEntity},
 		{
 			name: "both credential types rejected before use case", withContext: true,
-			body:           []byte(`{"token":"token","current_password":"old-secret","password":"new-secret123"}`),
+			body:           []byte(`{"token":"token","current_password":"old-secret","new_password":"new-secret123"}`),
 			expectedStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name: "missing credential rejected before use case", withContext: true,
-			body:           []byte(`{"password":"new-secret123"}`),
+			body:           []byte(`{"new_password":"new-secret123"}`),
 			expectedStatus: http.StatusUnprocessableEntity,
 		},
 		{
@@ -66,7 +66,7 @@ func TestChangePasswordHandler(t *testing.T) {
 		},
 		{
 			name: "canonical token flow succeeds without authentication", withContext: true,
-			body: []byte(`{"token":"token","password":"password123"}`),
+			body: []byte(`{"token":"token","new_password":"password123"}`),
 			prepare: func(m *plugintests.MockChangePasswordUseCase) {
 				m.On("ChangePassword", mock.Anything, "token", "password123").Return(nil).Once()
 			},
@@ -145,7 +145,7 @@ func TestChangePasswordHandler_SessionIDFromContext(t *testing.T) {
 	uc.On("ChangePasswordWithCurrentPassword", mock.Anything, "user-1", "session-ctx", "old-secret", "new-secret").Return(nil).Once()
 	handler := &ChangePasswordHandler{UseCase: uc}
 
-	body := []byte(`{"current_password":"old-secret","password":"new-secret"}`)
+	body := []byte(`{"current_password":"old-secret","new_password":"new-secret"}`)
 	req, _, reqCtx := internaltests.NewHandlerRequest(t, http.MethodPost, "/email-password/change-password", body, new("user-1"))
 	ctx := context.WithValue(req.Context(), models.ContextSessionID, "session-ctx")
 	req = req.WithContext(ctx)

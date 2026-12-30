@@ -51,9 +51,9 @@ func (h *ChangePasswordHandler) Handler() http.HandlerFunc {
 					sessionID = id
 				}
 			}
-			err = h.UseCase.ChangePasswordWithCurrentPassword(ctx, userID, sessionID, request.CurrentPassword, request.Password)
+			err = h.UseCase.ChangePasswordWithCurrentPassword(ctx, userID, sessionID, request.CurrentPassword, request.NewPassword)
 		} else {
-			err = h.UseCase.ChangePassword(ctx, request.Token, request.Password)
+			err = h.UseCase.ChangePassword(ctx, request.Token, request.NewPassword)
 		}
 		if err != nil {
 			writeUseCaseError(reqCtx, err)

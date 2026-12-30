@@ -4347,7 +4347,7 @@
               "null"
             ]
           },
-          "password": {
+          "new_password": {
             "type": "string"
           },
           "token": {
@@ -4355,7 +4355,7 @@
           }
         },
         "required": [
-          "password"
+          "new_password"
         ],
         "type": "object"
       },

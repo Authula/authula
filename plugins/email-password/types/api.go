@@ -122,7 +122,7 @@ func (p *RequestEmailChangeRequest) Validate() error {
 
 type ChangePasswordRequest struct {
 	Token           string `json:"token,omitempty" nullable:"false"`
-	Password        string `json:"password" required:"true" nullable:"false"`
+	NewPassword     string `json:"new_password" required:"true" nullable:"false"`
 	CurrentPassword string `json:"current_password,omitempty" nullable:"true"`
 }
 
@@ -144,8 +144,8 @@ func (p *ChangePasswordRequest) Validate() error {
 	if hasCurrentPassword && strings.TrimSpace(p.CurrentPassword) == "" {
 		return errors.New("current_password is required")
 	}
-	if strings.TrimSpace(p.Password) == "" {
-		return errors.New("password is required")
+	if strings.TrimSpace(p.NewPassword) == "" {
+		return errors.New("new_password is required")
 	}
 	return nil
 }
