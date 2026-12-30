@@ -561,6 +561,84 @@ func TestBunSessionRepository_DeleteByUserID(t *testing.T) {
 	}
 }
 
+func TestBunSessionRepository_DeleteByUserIDExcept(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	newSeed := func() []*models.Session {
+		return []*models.Session{
+			newTestSession("user-1-a", "user-1", now, now.Add(time.Hour)),
+			newTestSession("user-1-b", "user-1", now, now.Add(time.Hour)),
+			newTestSession("user-2-a", "user-2", now, now.Add(time.Hour)),
+		}
+	}
+
+	tests := []struct {
+		name             string
+		seed             func() []*models.Session
+		userID           string
+		exceptSessionID  string
+		prepare          func(*testing.T, context.Context, bun.IDB)
+		wantErr          bool
+		wantRemainingIDs []string
+	}{
+		{
+			name:             "deletes all sessions for the user except the given one",
+			seed:             newSeed,
+			userID:           "user-1",
+			exceptSessionID:  "user-1-a",
+			wantRemainingIDs: []string{"user-1-a", "user-2-a"},
+		},
+		{
+			name:             "deletes all sessions for the user when the except id matches none",
+			seed:             newSeed,
+			userID:           "user-1",
+			exceptSessionID:  "session-missing",
+			wantRemainingIDs: []string{"user-2-a"},
+		},
+		{
+			name:             "is a no-op when the user has no sessions",
+			seed:             newSeed,
+			userID:           "user-3",
+			exceptSessionID:  "user-3-a",
+			wantRemainingIDs: []string{"user-1-a", "user-1-b", "user-2-a"},
+		},
+		{
+			name:             "returns an error when the delete fails",
+			seed:             newSeed,
+			userID:           "user-1",
+			exceptSessionID:  "user-1-a",
+			prepare:          blockSessionDeletes,
+			wantErr:          true,
+			wantRemainingIDs: []string{"user-1-a", "user-1-b", "user-2-a"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			db := newTestSessionDB(t)
+			repo := NewBunSessionRepository(db)
+
+			createTestSessions(t, ctx, repo, tt.seed()...)
+			if tt.prepare != nil {
+				tt.prepare(t, ctx, db)
+			}
+
+			err := repo.DeleteByUserIDExcept(ctx, tt.userID, tt.exceptSessionID)
+
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.ElementsMatch(t, tt.wantRemainingIDs, sessionIDs(t, ctx, db, nil))
+		})
+	}
+}
+
 func TestBunSessionRepository_DeleteExpired(t *testing.T) {
 	t.Parallel()
 

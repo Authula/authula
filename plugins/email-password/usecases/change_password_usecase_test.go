@@ -300,7 +300,7 @@ func TestChangePasswordUseCase_CallbackPaths(t *testing.T) {
 			sent := make(chan struct{}, 1)
 			tc.setup(f, logger, sent)
 
-			uc := NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
+			uc := NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.sessionSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
 			err := uc.ChangePassword(context.Background(), "token-123", "NewPassword1!")
 
 			require.NoError(t, err)
@@ -353,7 +353,7 @@ func TestChangePasswordUseCase_SendChangedPasswordEmail(t *testing.T) {
 			logger := newPasswordFlowLogger()
 			tc.setup(f)
 
-			uc := NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor).(*changePasswordUseCase)
+			uc := NewChangePasswordUseCase(f.globalConfig, logger, f.pluginConfig, f.userSvc, f.accountSvc, f.sessionSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor).(*changePasswordUseCase)
 			err := uc.sendChangedPasswordEmail(context.Background(), &models.User{ID: "user-1", Email: userEmail})
 
 			if tc.wantErr == "" {

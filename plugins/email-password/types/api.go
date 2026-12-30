@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/Authula/authula/models"
@@ -116,13 +117,57 @@ func (p *RequestEmailChangeRequest) Validate() error {
 }
 
 type ChangePasswordRequest struct {
-	Token    string `json:"token" required:"true" nullable:"false"`
-	Password string `json:"password" required:"true" nullable:"false"`
+	NewPassword       string `json:"new_password,omitempty" nullable:"false"`
+	Password          string `json:"password,omitempty" nullable:"false"`
+	VerificationToken string `json:"verification_token,omitempty" nullable:"false"`
+	Token             string `json:"token,omitempty" nullable:"false"`
+	CurrentPassword   string `json:"current_password,omitempty" nullable:"false"`
 }
 
 func (p *ChangePasswordRequest) Validate() error {
+	// Passwords are never trimmed, as leading and trailing whitespace is part
+	// of the password. Verification tokens keep the historical trimming.
+	hasNewPassword := p.NewPassword != ""
+	hasLegacyPassword := p.Password != ""
+	hasVerificationToken := p.VerificationToken != ""
+	hasLegacyToken := p.Token != ""
+	hasCurrentPassword := p.CurrentPassword != ""
+
+	if hasNewPassword && hasLegacyPassword {
+		return errors.New("provide only one of new_password or password")
+	}
+	if hasVerificationToken && hasLegacyToken {
+		return errors.New("provide only one of verification_token or token")
+	}
+	hasTokenCredential := hasVerificationToken || hasLegacyToken
+	if hasTokenCredential && hasCurrentPassword {
+		return errors.New("provide only one of verification_token or current_password")
+	}
+	if !hasTokenCredential && !hasCurrentPassword {
+		return errors.New("verification_token or current_password is required")
+	}
+
+	p.VerificationToken = strings.TrimSpace(p.VerificationToken)
 	p.Token = strings.TrimSpace(p.Token)
-	p.Password = strings.TrimSpace(p.Password)
+
+	token := p.Token
+	if hasVerificationToken {
+		token = p.VerificationToken
+	}
+	if hasTokenCredential && token == "" {
+		return errors.New("verification_token is required")
+	}
+	if hasCurrentPassword && strings.TrimSpace(p.CurrentPassword) == "" {
+		return errors.New("current_password is required")
+	}
+
+	newPassword := p.Password
+	if hasNewPassword {
+		newPassword = p.NewPassword
+	}
+	if strings.TrimSpace(newPassword) == "" {
+		return errors.New("new_password is required")
+	}
 	return nil
 }
 

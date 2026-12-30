@@ -36,7 +36,34 @@ func (h *ChangePasswordHandler) Handler() http.HandlerFunc {
 			return
 		}
 
-		err := h.UseCase.ChangePassword(ctx, request.Token, request.Password)
+		newPassword := request.NewPassword
+		if newPassword == "" {
+			newPassword = request.Password
+		}
+
+		var err error
+		if request.CurrentPassword != "" {
+			userID := ""
+			if reqCtx.Actor != nil && reqCtx.Actor.Type != models.ActorMachine {
+				userID = reqCtx.Actor.ID
+			}
+			sessionID := ""
+			if id, ok := reqCtx.Values[models.ContextSessionID.String()].(string); ok {
+				sessionID = id
+			}
+			if sessionID == "" {
+				if id, ok := ctx.Value(models.ContextSessionID).(string); ok {
+					sessionID = id
+				}
+			}
+			err = h.UseCase.ChangePasswordWithCurrentPassword(ctx, userID, sessionID, request.CurrentPassword, newPassword)
+		} else {
+			tokenValue := request.VerificationToken
+			if tokenValue == "" {
+				tokenValue = request.Token
+			}
+			err = h.UseCase.ChangePassword(ctx, tokenValue, newPassword)
+		}
 		if err != nil {
 			writeUseCaseError(reqCtx, err)
 			return

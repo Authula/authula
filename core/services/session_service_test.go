@@ -491,6 +491,46 @@ func TestSessionService_DeleteAllByUserID(t *testing.T) {
 	}
 }
 
+func TestSessionService_DeleteAllByUserIDExcept(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbErr := errors.New("db down")
+
+	tests := []struct {
+		name    string
+		repoErr error
+		wantErr error
+	}{
+		{
+			name: "deletes every session for the user except the given one",
+		},
+		{
+			name:    "propagates repository errors",
+			repoErr: dbErr,
+			wantErr: dbErr,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, repo := newSessionServiceForTest()
+			repo.On("DeleteByUserIDExcept", mock.Anything, "user-1", "session-1").Return(tt.repoErr).Once()
+
+			err := svc.DeleteAllByUserIDExcept(ctx, "user-1", "session-1")
+
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
 func TestSessionService_DeleteAllExpired(t *testing.T) {
 	t.Parallel()
 

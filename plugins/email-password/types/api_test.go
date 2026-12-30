@@ -267,19 +267,75 @@ func TestChangePasswordRequest_Validate(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		request ChangePasswordRequest
-		want    ChangePasswordRequest
+		name        string
+		request     ChangePasswordRequest
+		want        ChangePasswordRequest
+		wantErrText string
 	}{
 		{
-			name:    "trims_token_and_password",
-			request: ChangePasswordRequest{Token: "  token-123  ", Password: "  s3cret  "},
-			want:    ChangePasswordRequest{Token: "token-123", Password: "s3cret"},
+			name:    "canonical token flow trims token and keeps password whitespace",
+			request: ChangePasswordRequest{VerificationToken: "  token-123  ", NewPassword: "  s3cret-123  "},
+			want:    ChangePasswordRequest{VerificationToken: "token-123", NewPassword: "  s3cret-123  "},
 		},
 		{
-			name:    "accepts_zero_value",
-			request: ChangePasswordRequest{},
-			want:    ChangePasswordRequest{},
+			name:    "legacy aliases are kept without trimming password",
+			request: ChangePasswordRequest{Token: "  token-123  ", Password: "  s3cret-123  "},
+			want:    ChangePasswordRequest{Token: "token-123", Password: "  s3cret-123  "},
+		},
+		{
+			name:    "current password flow keeps both passwords untrimmed",
+			request: ChangePasswordRequest{CurrentPassword: "  old-secret  ", NewPassword: "  new-secret  "},
+			want:    ChangePasswordRequest{CurrentPassword: "  old-secret  ", NewPassword: "  new-secret  "},
+		},
+		{
+			name:        "rejects both credential types",
+			request:     ChangePasswordRequest{VerificationToken: "token-123", CurrentPassword: "old-secret", NewPassword: "new-secret"},
+			wantErrText: "only one of verification_token or current_password",
+		},
+		{
+			name:        "rejects both new password names",
+			request:     ChangePasswordRequest{VerificationToken: "token-123", NewPassword: "new-secret", Password: "legacy-secret"},
+			wantErrText: "only one of new_password or password",
+		},
+		{
+			name:        "rejects both token names",
+			request:     ChangePasswordRequest{VerificationToken: "token-123", Token: "legacy-token", NewPassword: "new-secret"},
+			wantErrText: "only one of verification_token or token",
+		},
+		{
+			name:        "rejects missing credential",
+			request:     ChangePasswordRequest{NewPassword: "new-secret"},
+			wantErrText: "verification_token or current_password is required",
+		},
+		{
+			name:        "rejects zero value",
+			request:     ChangePasswordRequest{},
+			wantErrText: "verification_token or current_password is required",
+		},
+		{
+			name:        "rejects blank verification token",
+			request:     ChangePasswordRequest{VerificationToken: "   ", NewPassword: "new-secret"},
+			wantErrText: "verification_token is required",
+		},
+		{
+			name:        "rejects blank current password",
+			request:     ChangePasswordRequest{CurrentPassword: "   ", NewPassword: "new-secret"},
+			wantErrText: "current_password is required",
+		},
+		{
+			name:        "rejects missing new password",
+			request:     ChangePasswordRequest{VerificationToken: "token-123"},
+			wantErrText: "new_password is required",
+		},
+		{
+			name:        "rejects whitespace only new password",
+			request:     ChangePasswordRequest{CurrentPassword: "old-secret", NewPassword: "   "},
+			wantErrText: "new_password is required",
+		},
+		{
+			name:        "rejects whitespace only legacy password",
+			request:     ChangePasswordRequest{Token: "token-123", Password: "   "},
+			wantErrText: "new_password is required",
 		},
 	}
 
@@ -288,10 +344,30 @@ func TestChangePasswordRequest_Validate(t *testing.T) {
 			t.Parallel()
 
 			request := tt.request
-			require.NoError(t, request.Validate())
+			err := request.Validate()
+			if tt.wantErrText != "" {
+				require.ErrorContains(t, err, tt.wantErrText)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tt.want, request)
 		})
 	}
+}
+
+func TestChangePasswordRequest_JSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	payload := `{"current_password":"old-secret","new_password":"new-secret"}`
+
+	var request ChangePasswordRequest
+	require.NoError(t, json.Unmarshal([]byte(payload), &request))
+	require.NoError(t, request.Validate())
+	require.Equal(t, ChangePasswordRequest{CurrentPassword: "old-secret", NewPassword: "new-secret"}, request)
+
+	legacy, err := json.Marshal(ChangePasswordRequest{Token: "token-123", Password: "new-secret"})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"password":"new-secret","token":"token-123"}`, string(legacy))
 }
 
 func TestSignUpRequest_JSONOmitempty(t *testing.T) {

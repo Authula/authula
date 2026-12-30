@@ -16,12 +16,18 @@ import (
 	"github.com/Authula/authula/util"
 )
 
+const (
+	passwordChangeFlowToken           = "token"
+	passwordChangeFlowCurrentPassword = "current_password"
+)
+
 type changePasswordUseCase struct {
 	GlobalConfig         *models.Config
 	Logger               models.Logger
 	PluginConfig         types.EmailPasswordPluginConfig
 	UserService          rootservices.UserService
 	AccountService       rootservices.AccountService
+	SessionService       rootservices.SessionService
 	VerificationService  rootservices.VerificationService
 	TokenService         rootservices.TokenService
 	PasswordService      rootservices.PasswordService
@@ -37,6 +43,7 @@ func NewChangePasswordUseCase(
 	pluginConfig types.EmailPasswordPluginConfig,
 	userService rootservices.UserService,
 	accountService rootservices.AccountService,
+	sessionService rootservices.SessionService,
 	verificationService rootservices.VerificationService,
 	tokenService rootservices.TokenService,
 	passwordService rootservices.PasswordService,
@@ -55,6 +62,7 @@ func NewChangePasswordUseCase(
 		PluginConfig:         pluginConfig,
 		UserService:          userService,
 		AccountService:       accountService,
+		SessionService:       sessionService,
 		VerificationService:  verificationService,
 		TokenService:         tokenService,
 		PasswordService:      passwordService,
@@ -68,9 +76,8 @@ func NewChangePasswordUseCase(
 func (uc *changePasswordUseCase) ChangePassword(ctx context.Context, tokenValue string, newPassword string) error {
 	reqCtx, _ := models.GetRequestContext(ctx)
 
-	if len(newPassword) < uc.PluginConfig.MinPasswordLength ||
-		len(newPassword) > uc.PluginConfig.MaxPasswordLength {
-		return constants.ErrInvalidPasswordLength
+	if err := uc.validateNewPasswordLength(newPassword); err != nil {
+		return err
 	}
 
 	hashedToken := uc.TokenService.Hash(tokenValue)
@@ -83,6 +90,7 @@ func (uc *changePasswordUseCase) ChangePassword(ctx context.Context, tokenValue 
 	}
 
 	if verification == nil ||
+		verification.UserID == nil ||
 		verification.ExpiresAt.Before(time.Now()) ||
 		verification.Type != models.TypePasswordResetRequest {
 		return constants.ErrInvalidOrExpiredToken
@@ -105,6 +113,89 @@ func (uc *changePasswordUseCase) ChangePassword(ctx context.Context, tokenValue 
 		return constants.ErrAccountNotFound
 	}
 
+	return uc.applyPasswordChange(ctx, reqCtx, user, account, newPassword, passwordChangeFlowToken, func() error {
+		if err := uc.VerificationService.Delete(ctx, verification.ID); err != nil {
+			return err
+		}
+		if uc.hooks != nil {
+			if err := uc.hooks.AfterChangePassword(ctx, user); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (uc *changePasswordUseCase) ChangePasswordWithCurrentPassword(ctx context.Context, userID string, sessionID string, currentPassword string, newPassword string) error {
+	reqCtx, _ := models.GetRequestContext(ctx)
+
+	if userID == "" || sessionID == "" || uc.SessionService == nil {
+		return constants.ErrInvalidCredentials
+	}
+	session, err := uc.SessionService.GetByID(ctx, sessionID)
+	if err != nil || session == nil || session.UserID != userID || !session.ExpiresAt.After(time.Now()) {
+		return constants.ErrInvalidCredentials
+	}
+
+	user, err := uc.UserService.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user == nil {
+		return constants.ErrInvalidCredentials
+	}
+
+	account, err := uc.AccountService.GetByUserIDAndProvider(ctx, userID, models.AuthProviderEmail.String())
+	if err != nil {
+		return err
+	}
+	if account == nil || account.Password == nil || *account.Password == "" ||
+		!uc.PasswordService.Verify(currentPassword, *account.Password) {
+		return constants.ErrInvalidCredentials
+	}
+
+	if err := uc.validateNewPasswordLength(newPassword); err != nil {
+		return err
+	}
+
+	return uc.applyPasswordChange(ctx, reqCtx, user, account, newPassword, passwordChangeFlowCurrentPassword, func() error {
+		if err := uc.SessionService.DeleteAllByUserIDExcept(ctx, userID, sessionID); err != nil && uc.Logger != nil {
+			uc.Logger.Error("failed to revoke other sessions after password change", "err", err.Error())
+		}
+		if err := uc.VerificationService.DeleteByUserIDAndType(ctx, userID, models.TypePasswordResetRequest); err != nil && uc.Logger != nil {
+			uc.Logger.Error("failed to delete password reset tokens after password change", "err", err.Error())
+		}
+		if uc.hooks != nil {
+			if err := uc.hooks.AfterChangePassword(ctx, user); err != nil && uc.Logger != nil {
+				uc.Logger.Error("after change password hook failed", "err", err.Error())
+			}
+		}
+		return nil
+	})
+}
+
+func (uc *changePasswordUseCase) validateNewPasswordLength(newPassword string) error {
+	if len(newPassword) < uc.PluginConfig.MinPasswordLength ||
+		len(newPassword) > uc.PluginConfig.MaxPasswordLength {
+		return constants.ErrInvalidPasswordLength
+	}
+	return nil
+}
+
+func (uc *changePasswordUseCase) applyPasswordChange(
+	ctx context.Context,
+	reqCtx *models.RequestContext,
+	user *models.User,
+	account *models.Account,
+	newPassword string,
+	flow string,
+	postCommit func() error,
+) error {
+	if account.Password != nil && *account.Password != "" &&
+		uc.PasswordService.Verify(newPassword, *account.Password) {
+		return constants.ErrPasswordReused
+	}
+
 	if uc.hooks != nil {
 		if err := uc.hooks.BeforeChangePassword(ctx, user, newPassword); err != nil {
 			return err
@@ -116,22 +207,16 @@ func (uc *changePasswordUseCase) ChangePassword(ctx context.Context, tokenValue 
 		return err
 	}
 
-	account.Password = &hash
+	account.Password = new(hash)
 	if _, err := uc.AccountService.Update(ctx, account); err != nil {
 		return err
 	}
 
-	if err := uc.VerificationService.Delete(ctx, verification.ID); err != nil {
+	if err := postCommit(); err != nil {
 		return err
 	}
 
-	if uc.hooks != nil {
-		if err := uc.hooks.AfterChangePassword(ctx, user); err != nil {
-			return err
-		}
-	}
-
-	uc.publishChangedPasswordEvent(user)
+	uc.publishChangedPasswordEvent(user, flow)
 
 	callbackHandled := false
 
@@ -174,7 +259,7 @@ func (uc *changePasswordUseCase) sendChangedPasswordEmail(ctx context.Context, u
 	return uc.MailerService.SendEmail(ctx, user.Email, subject, textBody, htmlBody)
 }
 
-func (uc *changePasswordUseCase) publishChangedPasswordEvent(user *models.User) {
+func (uc *changePasswordUseCase) publishChangedPasswordEvent(user *models.User, flow string) {
 	util.PublishEventAsync(
 		uc.EventBus,
 		uc.Logger,
@@ -182,7 +267,7 @@ func (uc *changePasswordUseCase) publishChangedPasswordEvent(user *models.User) 
 			ID:        util.GenerateUUID(),
 			Type:      constants.EventUserChangedPassword,
 			Payload:   util.ToMap(user),
-			Metadata:  nil,
+			Metadata:  map[string]any{"flow": flow},
 			Timestamp: time.Now().UTC(),
 		},
 	)

@@ -110,7 +110,7 @@ func (f *emailPasswordTestFixture) requestPasswordResetUseCase() RequestPassword
 }
 
 func (f *emailPasswordTestFixture) changePasswordUseCase() ChangePasswordUseCase {
-	return NewChangePasswordUseCase(f.globalConfig, f.logger, f.pluginConfig, f.userSvc, f.accountSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
+	return NewChangePasswordUseCase(f.globalConfig, f.logger, f.pluginConfig, f.userSvc, f.accountSvc, f.sessionSvc, f.verificationSvc, f.tokenSvc, f.passwordSvc, f.mailerSvc, f.eventBus, f.tmplMgr, f.hooksExecutor)
 }
 
 func (f *emailPasswordTestFixture) requestEmailChangeUseCase() RequestEmailChangeUseCase {

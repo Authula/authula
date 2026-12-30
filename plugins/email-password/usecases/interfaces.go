@@ -41,6 +41,7 @@ type RequestPasswordResetUseCase interface {
 
 type ChangePasswordUseCase interface {
 	ChangePassword(ctx context.Context, tokenValue string, newPassword string) error
+	ChangePasswordWithCurrentPassword(ctx context.Context, userID string, sessionID string, currentPassword string, newPassword string) error
 }
 
 type RequestEmailChangeUseCase interface {

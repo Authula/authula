@@ -1979,7 +1979,7 @@
           "Email Password Plugin"
         ],
         "summary": "Change password",
-        "description": "Changes the user's password using a reset token",
+        "description": "Changes the user's password. Provide new_password with exactly one credential: verification_token for the unauthenticated password-reset flow, or current_password for the authenticated flow (legacy aliases token and password are also accepted). Returns 401 for an invalid session or current password, and 422 for an invalid request shape or a weak or reused password.",
         "operationId": "changePassword",
         "requestBody": {
           "content": {
@@ -1993,6 +1993,26 @@
         "responses": {
           "200": {
             "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangePasswordResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangePasswordResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
@@ -4321,17 +4341,22 @@
       },
       "ChangePasswordRequest": {
         "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
+          },
           "password": {
             "type": "string"
           },
           "token": {
             "type": "string"
+          },
+          "verification_token": {
+            "type": "string"
           }
         },
-        "required": [
-          "token",
-          "password"
-        ],
         "type": "object"
       },
       "ChangePasswordResponse": {
