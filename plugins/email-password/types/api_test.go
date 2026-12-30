@@ -19,7 +19,7 @@ func TestSignUpRequest_Validate(t *testing.T) {
 		want    SignUpRequest
 	}{
 		{
-			name: "trims_and_lowercases_all_string_fields",
+			name: "trims_and_lowercases_fields_except_password",
 			request: SignUpRequest{
 				Name:        "  John Doe  ",
 				Email:       "  john.doe@example.com ",
@@ -30,7 +30,7 @@ func TestSignUpRequest_Validate(t *testing.T) {
 			want: SignUpRequest{
 				Name:        "John Doe",
 				Email:       "john.doe@example.com",
-				Password:    "s3cret",
+				Password:    "  s3cret  ",
 				Image:       new("/avatar.png"),
 				CallbackURL: new("/welcome"),
 			},
@@ -85,7 +85,7 @@ func TestSignInRequest_Validate(t *testing.T) {
 		want    SignInRequest
 	}{
 		{
-			name: "trims_and_lowercases_fields",
+			name: "trims_and_lowercases_fields_except_password",
 			request: SignInRequest{
 				Email:       "  john.doe@example.com ",
 				Password:    "  s3cret  ",
@@ -93,7 +93,7 @@ func TestSignInRequest_Validate(t *testing.T) {
 			},
 			want: SignInRequest{
 				Email:       "john.doe@example.com",
-				Password:    "s3cret",
+				Password:    "  s3cret  ",
 				CallbackURL: new("/dashboard"),
 			},
 		},

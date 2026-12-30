@@ -440,3 +440,48 @@ func TestChangePasswordUseCase_TokenFlowEventFlowMetadata(t *testing.T) {
 	}
 	f.eventBus.AssertExpectations(t)
 }
+
+func TestChangePasswordWithCurrentPassword_PreservesSurroundingSpacesThroughSignIn(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	f := newEmailPasswordTestFixture()
+	newPassword := "  NewPassword1!  "
+	expectActiveCurrentFlowSession(f)
+	expectCurrentFlowUserAndAccount(f, new("oldhash"))
+	f.passwordSvc.On("Verify", "old-secret", "oldhash").Return(true).Once()
+	f.passwordSvc.On("Verify", newPassword, "oldhash").Return(false).Once()
+	f.passwordSvc.On("Hash", newPassword).Return("newhash", nil).Once()
+	f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "account-1"}, nil).Once()
+	f.sessionSvc.On("DeleteAllByUserIDExcept", mock.Anything, "user-1", "session-1").Return(nil).Once()
+	f.verificationSvc.On("DeleteByUserIDAndType", mock.Anything, "user-1", models.TypePasswordResetRequest).Return(nil).Once()
+	f.eventBus.On("Publish", mock.Anything).Return(nil).Maybe()
+	f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).
+		Return(&models.Account{ID: "account-1", UserID: "user-1", Password: new("newhash")}, nil).Once()
+	f.userSvc.On("GetByEmail", mock.Anything, "test@example.com").
+		Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
+	f.passwordSvc.On("Verify", newPassword, "newhash").Return(true).Once()
+	f.tokenSvc.On("Generate").Return("session-token", nil).Once()
+	f.tokenSvc.On("Hash", "session-token").Return("hashed-session-token").Once()
+	f.sessionSvc.On("Create", mock.Anything, "user-1", "hashed-session-token", (*string)(nil), (*string)(nil), time.Hour).
+		Return(&models.Session{ID: "session-2"}, nil).Once()
+	f.pluginConfig.SendChangedPasswordEmail = func(types.SendChangedPasswordEmailParams, *models.RequestContext) error {
+		return nil
+	}
+
+	request := types.SignInRequest{Email: "test@example.com", Password: newPassword}
+	require.NoError(t, request.Validate())
+
+	// WHEN
+	err := f.changePasswordUseCase().ChangePasswordWithCurrentPassword(context.Background(), "user-1", "session-1", "old-secret", newPassword)
+	require.NoError(t, err)
+
+	result, err := f.signInUseCase().SignIn(context.Background(), request.Email, request.Password, nil, nil, nil)
+
+	// THEN
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, "session-2", result.Session.ID)
+	f.passwordSvc.AssertExpectations(t)
+	f.accountSvc.AssertExpectations(t)
+}

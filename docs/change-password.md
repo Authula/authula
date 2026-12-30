@@ -30,9 +30,10 @@ The legacy names `token` (for `verification_token`) and `password`
 field, or a missing or blank credential or password. The server checks
 this shape before it checks authentication or looks up the token.
 
-Passwords are not trimmed. Leading and trailing whitespace is part of
-the password. This changed for the legacy `password` field, which the
-server trimmed before this change. Verification tokens are trimmed.
+Passwords are not trimmed anywhere in the email-password plugin
+(sign-up, sign-in, and change password). Leading and trailing
+whitespace is part of the password. The server trimmed passwords
+before this change. Verification tokens are trimmed.
 
 ## Current password flow
 
@@ -40,6 +41,23 @@ The handler takes the user id and session id from the request context
 only. It does not take them from the request body. Any user actor with
 an active session record can use this flow. This includes cookie
 sessions and bearer sessions, such as JWTs that carry a session id.
+
+Authentication hooks only run on routes listed in the route mappings.
+Enabling the session or bearer plugin is not enough on its own. Map
+this route to the matching optional hook so password resets keep
+working without a session:
+
+```go
+authula.WithRouteMappings([]models.RouteMapping{
+    {
+        Paths:   []string{"POST:/email-password/change-password"},
+        Plugins: []string{"session.auth.optional"}, // or "bearer.auth.optional"
+    },
+})
+```
+
+Without this mapping the handler sees no user or session and the
+current password flow always returns `401`.
 
 The use case checks, in order, the request shape, the session, the
 current password, and the new password rules. It verifies that the
