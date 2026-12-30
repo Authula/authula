@@ -79,16 +79,22 @@ func TestSignUpRequest_Validate(t *testing.T) {
 func TestSignUpAndSignInRequest_Validate_RejectsWhitespaceOnlyPassword(t *testing.T) {
 	t.Parallel()
 
+	// GIVEN
 	signUp := SignUpRequest{Name: "John Doe", Email: "john.doe@example.com", Password: "        "}
-	require.ErrorContains(t, signUp.Validate(), "password is required")
-	require.Equal(t, "        ", signUp.Password)
-
 	signIn := SignInRequest{Email: "john.doe@example.com", Password: "   "}
-	require.ErrorContains(t, signIn.Validate(), "password is required")
-	require.Equal(t, "   ", signIn.Password)
-
 	empty := SignInRequest{Email: "john.doe@example.com", Password: ""}
-	require.ErrorContains(t, empty.Validate(), "password is required")
+
+	// WHEN
+	signUpErr := signUp.Validate()
+	signInErr := signIn.Validate()
+	emptyErr := empty.Validate()
+
+	// THEN
+	require.ErrorContains(t, signUpErr, "password is required")
+	require.Equal(t, "        ", signUp.Password)
+	require.ErrorContains(t, signInErr, "password is required")
+	require.Equal(t, "   ", signIn.Password)
+	require.ErrorContains(t, emptyErr, "password is required")
 }
 
 func TestSignInRequest_Validate(t *testing.T) {
