@@ -4,14 +4,14 @@
 
 ## Request shapes
 
-Provide `new_password` and exactly one credential.
+Provide `password` (the new password) and exactly one credential.
 
 Password reset flow. The caller does not need a session:
 
 ```json
 {
-  "verification_token": "reset-token",
-  "new_password": "new-secret"
+  "token": "reset-token",
+  "password": "new-secret"
 }
 ```
 
@@ -20,21 +20,20 @@ Current password flow. The caller needs an active session:
 ```json
 {
   "current_password": "old-secret",
-  "new_password": "new-secret"
+  "password": "new-secret"
 }
 ```
 
-The legacy names `token` (for `verification_token`) and `password`
-(for `new_password`) still work. The server rejects the request with
-`422` if the request uses both credential types, both names for one
-field, or a missing or blank credential or password. The server checks
-this shape before it checks authentication or looks up the token.
+The server rejects the request with `422` if the request uses both
+credentials, or a missing or blank credential or password. The server
+checks this shape before it checks authentication or looks up the
+token.
 
 Passwords are not trimmed anywhere in the email-password plugin
 (sign-up, sign-in, and change password). Leading and trailing
 whitespace is part of the password. The server trimmed passwords
-before this change. Verification tokens are trimmed. A password that
-is empty or all whitespace is rejected at validation instead of being
+before this change. Reset tokens are trimmed. A password that is
+empty or all whitespace is rejected at validation instead of being
 trimmed to empty; the raw password is never modified.
 
 ## Current password flow

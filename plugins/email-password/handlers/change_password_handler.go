@@ -36,11 +36,6 @@ func (h *ChangePasswordHandler) Handler() http.HandlerFunc {
 			return
 		}
 
-		newPassword := request.NewPassword
-		if newPassword == "" {
-			newPassword = request.Password
-		}
-
 		var err error
 		if request.CurrentPassword != "" {
 			userID := ""
@@ -56,13 +51,9 @@ func (h *ChangePasswordHandler) Handler() http.HandlerFunc {
 					sessionID = id
 				}
 			}
-			err = h.UseCase.ChangePasswordWithCurrentPassword(ctx, userID, sessionID, request.CurrentPassword, newPassword)
+			err = h.UseCase.ChangePasswordWithCurrentPassword(ctx, userID, sessionID, request.CurrentPassword, request.Password)
 		} else {
-			tokenValue := request.VerificationToken
-			if tokenValue == "" {
-				tokenValue = request.Token
-			}
-			err = h.UseCase.ChangePassword(ctx, tokenValue, newPassword)
+			err = h.UseCase.ChangePassword(ctx, request.Token, request.Password)
 		}
 		if err != nil {
 			writeUseCaseError(reqCtx, err)

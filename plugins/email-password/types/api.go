@@ -121,56 +121,33 @@ func (p *RequestEmailChangeRequest) Validate() error {
 }
 
 type ChangePasswordRequest struct {
-	NewPassword       string `json:"new_password,omitempty" nullable:"false"`
-	Password          string `json:"password,omitempty" nullable:"false"`
-	VerificationToken string `json:"verification_token,omitempty" nullable:"false"`
-	Token             string `json:"token,omitempty" nullable:"false"`
-	CurrentPassword   string `json:"current_password,omitempty" nullable:"false"`
+	Token           string `json:"token,omitempty" nullable:"false"`
+	Password        string `json:"password" required:"true" nullable:"false"`
+	CurrentPassword string `json:"current_password,omitempty" nullable:"true"`
 }
 
 func (p *ChangePasswordRequest) Validate() error {
 	// Passwords are never trimmed, as leading and trailing whitespace is part
-	// of the password. Verification tokens keep the historical trimming.
-	hasNewPassword := p.NewPassword != ""
-	hasLegacyPassword := p.Password != ""
-	hasVerificationToken := p.VerificationToken != ""
-	hasLegacyToken := p.Token != ""
+	// of the password. The reset token keeps the historical trimming.
+	hasToken := p.Token != ""
 	hasCurrentPassword := p.CurrentPassword != ""
 
-	if hasNewPassword && hasLegacyPassword {
-		return errors.New("provide only one of new_password or password")
+	if hasToken && hasCurrentPassword {
+		return errors.New("provide only one of token or current_password")
 	}
-	if hasVerificationToken && hasLegacyToken {
-		return errors.New("provide only one of verification_token or token")
-	}
-	hasTokenCredential := hasVerificationToken || hasLegacyToken
-	if hasTokenCredential && hasCurrentPassword {
-		return errors.New("provide only one of verification_token or current_password")
-	}
-	if !hasTokenCredential && !hasCurrentPassword {
-		return errors.New("verification_token or current_password is required")
+	if !hasToken && !hasCurrentPassword {
+		return errors.New("token or current_password is required")
 	}
 
-	p.VerificationToken = strings.TrimSpace(p.VerificationToken)
 	p.Token = strings.TrimSpace(p.Token)
-
-	token := p.Token
-	if hasVerificationToken {
-		token = p.VerificationToken
-	}
-	if hasTokenCredential && token == "" {
-		return errors.New("verification_token is required")
+	if hasToken && p.Token == "" {
+		return errors.New("token is required")
 	}
 	if hasCurrentPassword && strings.TrimSpace(p.CurrentPassword) == "" {
 		return errors.New("current_password is required")
 	}
-
-	newPassword := p.Password
-	if hasNewPassword {
-		newPassword = p.NewPassword
-	}
-	if strings.TrimSpace(newPassword) == "" {
-		return errors.New("new_password is required")
+	if strings.TrimSpace(p.Password) == "" {
+		return errors.New("password is required")
 	}
 	return nil
 }

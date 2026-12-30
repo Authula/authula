@@ -1979,7 +1979,7 @@
           "Email Password Plugin"
         ],
         "summary": "Change password",
-        "description": "Changes the user's password. Provide new_password with exactly one credential: verification_token for the unauthenticated password-reset flow, or current_password for the authenticated flow (legacy aliases token and password are also accepted). Returns 401 for an invalid session or current password, and 422 for an invalid request shape or a weak or reused password.",
+        "description": "Changes the user's password. Provide password with exactly one credential: token for the unauthenticated password-reset flow, or current_password for the authenticated flow. Returns 401 for an invalid session or current password, and 422 for an invalid request shape or a weak or reused password.",
         "operationId": "changePassword",
         "requestBody": {
           "content": {
@@ -4342,21 +4342,21 @@
       "ChangePasswordRequest": {
         "properties": {
           "current_password": {
-            "type": "string"
-          },
-          "new_password": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "password": {
             "type": "string"
           },
           "token": {
             "type": "string"
-          },
-          "verification_token": {
-            "type": "string"
           }
         },
+        "required": [
+          "password"
+        ],
         "type": "object"
       },
       "ChangePasswordResponse": {
