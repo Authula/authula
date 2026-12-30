@@ -19,6 +19,9 @@ type SignUpRequest struct {
 func (p *SignUpRequest) Validate() error {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Email = strings.ToLower(strings.TrimSpace(p.Email))
+	if strings.TrimSpace(p.Password) == "" {
+		return errors.New("password is required")
+	}
 	if p.Image != nil {
 		*p.Image = strings.TrimSpace(*p.Image)
 	}
@@ -47,6 +50,9 @@ type SignInRequest struct {
 
 func (p *SignInRequest) Validate() error {
 	p.Email = strings.ToLower(strings.TrimSpace(p.Email))
+	if strings.TrimSpace(p.Password) == "" {
+		return errors.New("password is required")
+	}
 	if p.CallbackURL != nil {
 		*p.CallbackURL = strings.TrimSpace(*p.CallbackURL)
 	}

@@ -3,6 +3,7 @@ package usecases
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	emailconstants "github.com/Authula/authula/core/email/constants"
@@ -175,7 +176,8 @@ func (uc *changePasswordUseCase) ChangePasswordWithCurrentPassword(ctx context.C
 }
 
 func (uc *changePasswordUseCase) validateNewPasswordLength(newPassword string) error {
-	if len(newPassword) < uc.PluginConfig.MinPasswordLength ||
+	if strings.TrimSpace(newPassword) == "" ||
+		len(newPassword) < uc.PluginConfig.MinPasswordLength ||
 		len(newPassword) > uc.PluginConfig.MaxPasswordLength {
 		return constants.ErrInvalidPasswordLength
 	}

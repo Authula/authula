@@ -169,3 +169,15 @@ func TestSignUpUseCase(t *testing.T) {
 		})
 	}
 }
+
+func TestSignUpUseCase_RejectsWhitespaceOnlyPassword(t *testing.T) {
+	t.Parallel()
+
+	f := newEmailPasswordTestFixture()
+
+	result, err := f.signUpUseCase().SignUp(context.Background(), "Test User", "test@example.com", "        ", nil, nil, nil, nil, nil)
+
+	require.ErrorIs(t, err, constants.ErrInvalidPasswordLength)
+	require.Nil(t, result)
+	f.passwordSvc.AssertNotCalled(t, "Hash", mock.Anything)
+}

@@ -33,7 +33,9 @@ this shape before it checks authentication or looks up the token.
 Passwords are not trimmed anywhere in the email-password plugin
 (sign-up, sign-in, and change password). Leading and trailing
 whitespace is part of the password. The server trimmed passwords
-before this change. Verification tokens are trimmed.
+before this change. Verification tokens are trimmed. A password that
+is empty or all whitespace is rejected at validation instead of being
+trimmed to empty; the raw password is never modified.
 
 ## Current password flow
 
