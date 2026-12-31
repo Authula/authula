@@ -2,6 +2,7 @@ package email_password
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,6 +41,32 @@ func TestRoutes(t *testing.T) {
 			require.NotNil(t, route.Handler)
 		})
 	}
+}
+
+func TestRoutes_ChangePasswordAllowsPublicActor(t *testing.T) {
+	t.Parallel()
+
+	routes := Routes(newInitializedTestPlugin(t))
+	route := findRoute(t, routes, http.MethodPost, "/email-password/change-password")
+	require.Len(t, route.Middleware, 1)
+
+	called := false
+	handler := route.Middleware[0](http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/email-password/change-password", nil)
+	reqCtx := &models.RequestContext{
+		Request:        req,
+		ResponseWriter: httptest.NewRecorder(),
+		Values:         map[string]any{},
+	}
+	req = req.WithContext(models.SetRequestContext(req.Context(), reqCtx))
+	reqCtx.Request = req
+
+	handler.ServeHTTP(reqCtx.ResponseWriter, req)
+
+	require.True(t, called)
 }
 
 func TestEmailPasswordPlugin_Routes(t *testing.T) {

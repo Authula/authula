@@ -19,7 +19,7 @@ func TestSignUpRequest_Validate(t *testing.T) {
 		want    SignUpRequest
 	}{
 		{
-			name: "trims_and_lowercases_all_string_fields",
+			name: "trims_and_lowercases_fields_except_password",
 			request: SignUpRequest{
 				Name:        "  John Doe  ",
 				Email:       "  john.doe@example.com ",
@@ -30,7 +30,7 @@ func TestSignUpRequest_Validate(t *testing.T) {
 			want: SignUpRequest{
 				Name:        "John Doe",
 				Email:       "john.doe@example.com",
-				Password:    "s3cret",
+				Password:    "  s3cret  ",
 				Image:       new("/avatar.png"),
 				CallbackURL: new("/welcome"),
 			},
@@ -76,6 +76,27 @@ func TestSignUpRequest_Validate(t *testing.T) {
 	}
 }
 
+func TestSignUpAndSignInRequest_Validate_RejectsWhitespaceOnlyPassword(t *testing.T) {
+	t.Parallel()
+
+	// GIVEN
+	signUp := SignUpRequest{Name: "John Doe", Email: "john.doe@example.com", Password: "        "}
+	signIn := SignInRequest{Email: "john.doe@example.com", Password: "   "}
+	empty := SignInRequest{Email: "john.doe@example.com", Password: ""}
+
+	// WHEN
+	signUpErr := signUp.Validate()
+	signInErr := signIn.Validate()
+	emptyErr := empty.Validate()
+
+	// THEN
+	require.ErrorContains(t, signUpErr, "password is required")
+	require.Equal(t, "        ", signUp.Password)
+	require.ErrorContains(t, signInErr, "password is required")
+	require.Equal(t, "   ", signIn.Password)
+	require.ErrorContains(t, emptyErr, "password is required")
+}
+
 func TestSignInRequest_Validate(t *testing.T) {
 	t.Parallel()
 
@@ -85,7 +106,7 @@ func TestSignInRequest_Validate(t *testing.T) {
 		want    SignInRequest
 	}{
 		{
-			name: "trims_and_lowercases_fields",
+			name: "trims_and_lowercases_fields_except_password",
 			request: SignInRequest{
 				Email:       "  john.doe@example.com ",
 				Password:    "  s3cret  ",
@@ -93,7 +114,7 @@ func TestSignInRequest_Validate(t *testing.T) {
 			},
 			want: SignInRequest{
 				Email:       "john.doe@example.com",
-				Password:    "s3cret",
+				Password:    "  s3cret  ",
 				CallbackURL: new("/dashboard"),
 			},
 		},
@@ -267,19 +288,55 @@ func TestChangePasswordRequest_Validate(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		request ChangePasswordRequest
-		want    ChangePasswordRequest
+		name        string
+		request     ChangePasswordRequest
+		want        ChangePasswordRequest
+		wantErrText string
 	}{
 		{
-			name:    "trims_token_and_password",
-			request: ChangePasswordRequest{Token: "  token-123  ", Password: "  s3cret  "},
-			want:    ChangePasswordRequest{Token: "token-123", Password: "s3cret"},
+			name:    "token flow trims token and keeps password whitespace",
+			request: ChangePasswordRequest{Token: "  token-123  ", NewPassword: "  s3cret-123  "},
+			want:    ChangePasswordRequest{Token: "token-123", NewPassword: "  s3cret-123  "},
 		},
 		{
-			name:    "accepts_zero_value",
-			request: ChangePasswordRequest{},
-			want:    ChangePasswordRequest{},
+			name:    "current password flow keeps both passwords untrimmed",
+			request: ChangePasswordRequest{CurrentPassword: "  old-secret  ", NewPassword: "  new-secret  "},
+			want:    ChangePasswordRequest{CurrentPassword: "  old-secret  ", NewPassword: "  new-secret  "},
+		},
+		{
+			name:        "rejects both credential types",
+			request:     ChangePasswordRequest{Token: "token-123", CurrentPassword: "old-secret", NewPassword: "new-secret"},
+			wantErrText: "only one of token or current_password",
+		},
+		{
+			name:        "rejects missing credential",
+			request:     ChangePasswordRequest{NewPassword: "new-secret"},
+			wantErrText: "token or current_password is required",
+		},
+		{
+			name:        "rejects zero value",
+			request:     ChangePasswordRequest{},
+			wantErrText: "token or current_password is required",
+		},
+		{
+			name:        "rejects blank token",
+			request:     ChangePasswordRequest{Token: "   ", NewPassword: "new-secret"},
+			wantErrText: "token is required",
+		},
+		{
+			name:        "rejects blank current password",
+			request:     ChangePasswordRequest{CurrentPassword: "   ", NewPassword: "new-secret"},
+			wantErrText: "current_password is required",
+		},
+		{
+			name:        "rejects missing password",
+			request:     ChangePasswordRequest{Token: "token-123"},
+			wantErrText: "new_password is required",
+		},
+		{
+			name:        "rejects whitespace only password",
+			request:     ChangePasswordRequest{CurrentPassword: "old-secret", NewPassword: "   "},
+			wantErrText: "new_password is required",
 		},
 	}
 
@@ -288,10 +345,30 @@ func TestChangePasswordRequest_Validate(t *testing.T) {
 			t.Parallel()
 
 			request := tt.request
-			require.NoError(t, request.Validate())
+			err := request.Validate()
+			if tt.wantErrText != "" {
+				require.ErrorContains(t, err, tt.wantErrText)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tt.want, request)
 		})
 	}
+}
+
+func TestChangePasswordRequest_JSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	payload := `{"current_password":"old-secret","new_password":"new-secret"}`
+
+	var request ChangePasswordRequest
+	require.NoError(t, json.Unmarshal([]byte(payload), &request))
+	require.NoError(t, request.Validate())
+	require.Equal(t, ChangePasswordRequest{CurrentPassword: "old-secret", NewPassword: "new-secret"}, request)
+
+	marshaled, err := json.Marshal(ChangePasswordRequest{Token: "token-123", NewPassword: "new-secret"})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"new_password":"new-secret","token":"token-123"}`, string(marshaled))
 }
 
 func TestSignUpRequest_JSONOmitempty(t *testing.T) {

@@ -223,6 +223,11 @@ func (m *MockSessionRepository) DeleteByUserID(ctx context.Context, userID strin
 	return args.Error(0)
 }
 
+func (m *MockSessionRepository) DeleteByUserIDExcept(ctx context.Context, userID string, exceptSessionID string) error {
+	args := m.Called(ctx, userID, exceptSessionID)
+	return args.Error(0)
+}
+
 func (m *MockSessionRepository) DeleteExpired(ctx context.Context) error {
 	args := m.Called(ctx)
 	return args.Error(0)

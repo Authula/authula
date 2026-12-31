@@ -71,10 +71,12 @@ func RegisterOpenAPIDocs(svc openapi.OpenAPIService) error {
 		"/email-password/change-password",
 		openapi.WithOperationID("changePassword"),
 		openapi.WithSummary("Change password"),
-		openapi.WithDescription("Changes the user's password using a reset token"),
+		openapi.WithDescription("Changes the user's password using a reset token or, with an active session, the current password."),
 		openapi.WithTags("Email Password Plugin"),
 		openapi.WithRequest(&types.ChangePasswordRequest{}),
 		openapi.WithResponseStatus(http.StatusOK, &types.ChangePasswordResponse{}),
+		openapi.WithResponseStatus(http.StatusUnauthorized, &types.ChangePasswordResponse{}),
+		openapi.WithResponseStatus(http.StatusUnprocessableEntity, &types.ChangePasswordResponse{}),
 	))
 
 	errs = append(errs, svc.AddOperation(

@@ -111,6 +111,10 @@ func (s *sessionService) DeleteAllByUserID(ctx context.Context, userID string) e
 	return s.repo.DeleteByUserID(ctx, userID)
 }
 
+func (s *sessionService) DeleteAllByUserIDExcept(ctx context.Context, userID string, exceptSessionID string) error {
+	return s.repo.DeleteByUserIDExcept(ctx, userID, exceptSessionID)
+}
+
 func (s *sessionService) DeleteAllExpired(ctx context.Context) error {
 	return s.repo.DeleteExpired(ctx)
 }

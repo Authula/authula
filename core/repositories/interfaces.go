@@ -42,6 +42,7 @@ type SessionRepository interface {
 	Update(ctx context.Context, session *models.Session) (*models.Session, error)
 	Delete(ctx context.Context, id string) error
 	DeleteByUserID(ctx context.Context, userID string) error
+	DeleteByUserIDExcept(ctx context.Context, userID string, exceptSessionID string) error
 	DeleteExpired(ctx context.Context) error
 	DeleteOldestByUserID(ctx context.Context, userID string, maxCount int) error
 	GetDistinctUserIDs(ctx context.Context) ([]string, error)

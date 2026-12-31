@@ -192,6 +192,11 @@ func (m *MockSessionService) DeleteAllByUserID(ctx context.Context, userID strin
 	return args.Error(0)
 }
 
+func (m *MockSessionService) DeleteAllByUserIDExcept(ctx context.Context, userID string, exceptSessionID string) error {
+	args := m.Called(ctx, userID, exceptSessionID)
+	return args.Error(0)
+}
+
 func (m *MockSessionService) DeleteAllExpired(ctx context.Context) error {
 	args := m.Called(ctx)
 	return args.Error(0)

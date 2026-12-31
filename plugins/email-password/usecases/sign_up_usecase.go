@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/Authula/authula/models"
@@ -59,7 +60,8 @@ func (uc *signUpUseCase) SignUp(
 		return nil, constants.ErrSignUpDisabled
 	}
 
-	if len(password) < uc.PluginConfig.MinPasswordLength || len(password) > uc.PluginConfig.MaxPasswordLength {
+	if strings.TrimSpace(password) == "" ||
+		len(password) < uc.PluginConfig.MinPasswordLength || len(password) > uc.PluginConfig.MaxPasswordLength {
 		return nil, constants.ErrInvalidPasswordLength
 	}
 

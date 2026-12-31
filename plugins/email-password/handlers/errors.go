@@ -17,5 +17,15 @@ func writeUseCaseError(reqCtx *models.RequestContext, err error) {
 		reqCtx.Handled = true
 		return
 	}
+	if errors.Is(err, constants.ErrInvalidCredentials) {
+		reqCtx.SetJSONResponse(http.StatusUnauthorized, map[string]any{"message": err.Error()})
+		reqCtx.Handled = true
+		return
+	}
+	if errors.Is(err, constants.ErrInvalidPasswordLength) || errors.Is(err, constants.ErrPasswordReused) {
+		reqCtx.SetJSONResponse(http.StatusUnprocessableEntity, map[string]any{"message": err.Error()})
+		reqCtx.Handled = true
+		return
+	}
 	coreerrors.HandleErrorWithFallback(err, reqCtx, http.StatusInternalServerError)
 }

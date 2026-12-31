@@ -72,6 +72,11 @@ func (m *MockChangePasswordUseCase) ChangePassword(ctx context.Context, tokenVal
 	return args.Error(0)
 }
 
+func (m *MockChangePasswordUseCase) ChangePasswordWithCurrentPassword(ctx context.Context, userID string, sessionID string, currentPassword string, newPassword string) error {
+	args := m.Called(ctx, userID, sessionID, currentPassword, newPassword)
+	return args.Error(0)
+}
+
 type MockRequestEmailChangeUseCase struct{ mock.Mock }
 
 func (m *MockRequestEmailChangeUseCase) RequestChange(ctx context.Context, userID string, newEmail string, callbackURL *string) error {

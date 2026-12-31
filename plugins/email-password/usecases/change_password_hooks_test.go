@@ -40,6 +40,7 @@ func TestChangePasswordUseCaseHooks(t *testing.T) {
 				}, nil)
 				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil)
 				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("oldhash")}, nil)
+				f.passwordSvc.On("Verify", "newpassword123", "oldhash").Return(false)
 				f.passwordSvc.On("Hash", mock.Anything).Return("newhash", nil)
 				f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("newhash")}, nil)
 				f.verificationSvc.On("Delete", mock.Anything, "ver-1").Return(nil)
@@ -66,6 +67,7 @@ func TestChangePasswordUseCaseHooks(t *testing.T) {
 				}, nil)
 				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil)
 				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("oldhash")}, nil)
+				f.passwordSvc.On("Verify", "newpassword123", "oldhash").Return(false)
 			},
 			assert: func(t *testing.T, err error) {
 				require.Error(t, err)
@@ -89,6 +91,7 @@ func TestChangePasswordUseCaseHooks(t *testing.T) {
 				}, nil)
 				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil)
 				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("oldhash")}, nil)
+				f.passwordSvc.On("Verify", "newpassword123", "oldhash").Return(false)
 				f.passwordSvc.On("Hash", mock.Anything).Return("newhash", nil)
 				f.accountSvc.On("Update", mock.Anything, mock.Anything).Return(&models.Account{ID: "acc-1", Password: new("newhash")}, nil)
 				f.verificationSvc.On("Delete", mock.Anything, "ver-1").Return(nil)

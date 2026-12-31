@@ -286,6 +286,48 @@ func TestAPI_ChangePassword(t *testing.T) {
 	}
 }
 
+func TestAPI_ChangePasswordWithCurrentPassword(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	errChange := errors.New("change password failed")
+
+	tests := []struct {
+		name    string
+		setup   func(*plugintests.MockChangePasswordUseCase)
+		wantErr error
+	}{
+		{
+			name: "succeeds when the use case succeeds",
+			setup: func(m *plugintests.MockChangePasswordUseCase) {
+				m.On("ChangePasswordWithCurrentPassword", ctx, "user-1", "session-1", "old-secret", "new-secret").Return(nil).Once()
+			},
+		},
+		{
+			name: "returns the error from the use case",
+			setup: func(m *plugintests.MockChangePasswordUseCase) {
+				m.On("ChangePasswordWithCurrentPassword", ctx, "user-1", "session-1", "old-secret", "new-secret").Return(errChange).Once()
+			},
+			wantErr: errChange,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			useCase := new(plugintests.MockChangePasswordUseCase)
+			tt.setup(useCase)
+			api := &API{useCases: &usecases.UseCases{ChangePasswordUseCase: useCase}}
+
+			err := api.ChangePasswordWithCurrentPassword(ctx, "user-1", "session-1", "old-secret", "new-secret")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			useCase.AssertExpectations(t)
+		})
+	}
+}
+
 func TestAPI_RequestEmailChange(t *testing.T) {
 	t.Parallel()
 

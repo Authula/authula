@@ -36,6 +36,7 @@ type SessionService interface {
 	Update(ctx context.Context, session *models.Session) (*models.Session, error)
 	Delete(ctx context.Context, ID string) error
 	DeleteAllByUserID(ctx context.Context, userID string) error
+	DeleteAllByUserIDExcept(ctx context.Context, userID string, exceptSessionID string) error
 	DeleteAllExpired(ctx context.Context) error
 	GetDistinctUserIDs(ctx context.Context) ([]string, error)
 	DeleteOldestByUserID(ctx context.Context, userID string, maxCount int) error

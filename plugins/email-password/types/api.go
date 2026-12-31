@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/Authula/authula/models"
@@ -18,7 +19,9 @@ type SignUpRequest struct {
 func (p *SignUpRequest) Validate() error {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Email = strings.ToLower(strings.TrimSpace(p.Email))
-	p.Password = strings.TrimSpace(p.Password)
+	if strings.TrimSpace(p.Password) == "" {
+		return errors.New("password is required")
+	}
 	if p.Image != nil {
 		*p.Image = strings.TrimSpace(*p.Image)
 	}
@@ -47,7 +50,9 @@ type SignInRequest struct {
 
 func (p *SignInRequest) Validate() error {
 	p.Email = strings.ToLower(strings.TrimSpace(p.Email))
-	p.Password = strings.TrimSpace(p.Password)
+	if strings.TrimSpace(p.Password) == "" {
+		return errors.New("password is required")
+	}
 	if p.CallbackURL != nil {
 		*p.CallbackURL = strings.TrimSpace(*p.CallbackURL)
 	}
@@ -116,13 +121,32 @@ func (p *RequestEmailChangeRequest) Validate() error {
 }
 
 type ChangePasswordRequest struct {
-	Token    string `json:"token" required:"true" nullable:"false"`
-	Password string `json:"password" required:"true" nullable:"false"`
+	Token           string `json:"token,omitempty" nullable:"false"`
+	NewPassword     string `json:"new_password" required:"true" nullable:"false"`
+	CurrentPassword string `json:"current_password,omitempty" nullable:"true"`
 }
 
 func (p *ChangePasswordRequest) Validate() error {
+	hasToken := p.Token != ""
+	hasCurrentPassword := p.CurrentPassword != ""
+
+	if hasToken && hasCurrentPassword {
+		return errors.New("provide only one of token or current_password")
+	}
+	if !hasToken && !hasCurrentPassword {
+		return errors.New("token or current_password is required")
+	}
+
 	p.Token = strings.TrimSpace(p.Token)
-	p.Password = strings.TrimSpace(p.Password)
+	if hasToken && p.Token == "" {
+		return errors.New("token is required")
+	}
+	if hasCurrentPassword && strings.TrimSpace(p.CurrentPassword) == "" {
+		return errors.New("current_password is required")
+	}
+	if strings.TrimSpace(p.NewPassword) == "" {
+		return errors.New("new_password is required")
+	}
 	return nil
 }
 

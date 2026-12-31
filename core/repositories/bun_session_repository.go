@@ -105,6 +105,11 @@ func (r *BunSessionRepository) DeleteByUserID(ctx context.Context, userID string
 	return err
 }
 
+func (r *BunSessionRepository) DeleteByUserIDExcept(ctx context.Context, userID string, exceptSessionID string) error {
+	_, err := r.db.NewDelete().Model(&models.Session{}).Where("user_id = ?", userID).Where("id != ?", exceptSessionID).Exec(ctx)
+	return err
+}
+
 func (r *BunSessionRepository) DeleteExpired(ctx context.Context) error {
 	_, err := r.db.NewDelete().Model(&models.Session{}).Where("expires_at < ?", time.Now().UTC()).Exec(ctx)
 	return err
