@@ -119,9 +119,7 @@ func (uc *changePasswordUseCase) ChangePassword(ctx context.Context, tokenValue 
 			return err
 		}
 		if uc.hooks != nil {
-			if err := uc.hooks.AfterChangePassword(ctx, user); err != nil {
-				return err
-			}
+			_ = uc.hooks.AfterChangePassword(ctx, user)
 		}
 		return nil
 	})
@@ -167,9 +165,7 @@ func (uc *changePasswordUseCase) ChangePasswordWithCurrentPassword(ctx context.C
 			uc.Logger.Error("failed to delete password reset tokens after password change", "err", err.Error())
 		}
 		if uc.hooks != nil {
-			if err := uc.hooks.AfterChangePassword(ctx, user); err != nil && uc.Logger != nil {
-				uc.Logger.Error("after change password hook failed", "err", err.Error())
-			}
+			_ = uc.hooks.AfterChangePassword(ctx, user)
 		}
 		return nil
 	})

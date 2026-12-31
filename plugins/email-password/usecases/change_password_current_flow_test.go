@@ -485,3 +485,52 @@ func TestChangePasswordWithCurrentPassword_PreservesSurroundingSpacesThroughSign
 	f.passwordSvc.AssertExpectations(t)
 	f.accountSvc.AssertExpectations(t)
 }
+
+func TestChangePasswordWithCurrentPassword_LookupFailures(t *testing.T) {
+	t.Parallel()
+
+	errLookup := errors.New("lookup failed")
+
+	testCases := []struct {
+		name  string
+		setup func(*emailPasswordTestFixture)
+	}{
+		{
+			name: "user lookup error",
+			setup: func(f *emailPasswordTestFixture) {
+				expectActiveCurrentFlowSession(f)
+				f.userSvc.On("GetByID", mock.Anything, "user-1").Return(nil, errLookup).Once()
+			},
+		},
+		{
+			name: "account lookup error",
+			setup: func(f *emailPasswordTestFixture) {
+				expectActiveCurrentFlowSession(f)
+				f.userSvc.On("GetByID", mock.Anything, "user-1").
+					Return(&models.User{ID: "user-1", Email: "test@example.com"}, nil).Once()
+				f.accountSvc.On("GetByUserIDAndProvider", mock.Anything, "user-1", models.AuthProviderEmail.String()).
+					Return(nil, errLookup).Once()
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// GIVEN
+			f := newEmailPasswordTestFixture()
+			tc.setup(f)
+
+			// WHEN
+			err := f.changePasswordUseCase().ChangePasswordWithCurrentPassword(context.Background(), "user-1", "session-1", "old-secret", "NewPassword1!")
+
+			// THEN
+			require.ErrorIs(t, err, errLookup)
+			f.sessionSvc.AssertExpectations(t)
+			f.userSvc.AssertExpectations(t)
+			f.accountSvc.AssertExpectations(t)
+			f.passwordSvc.AssertNotCalled(t, "Verify", mock.Anything, mock.Anything)
+		})
+	}
+}
